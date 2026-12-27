@@ -16,7 +16,7 @@ type Cart struct {
 
 // Get は、カートをいまの価格、送料、在庫で計算して返す。
 func (u Cart) Get(ctx context.Context) (*domain.Cart, error) {
-	buyer, err := buyerOf(ctx)
+	buyer, err := buyerOf(ctx, authn.KindMember, authn.KindGuest)
 	if err != nil {
 		return nil, err
 	}
@@ -25,7 +25,7 @@ func (u Cart) Get(ctx context.Context) (*domain.Cart, error) {
 
 // Set はSKUの数量を決める。
 func (u Cart) Set(ctx context.Context, it domain.Item) (*domain.Cart, error) {
-	buyer, err := buyerOf(ctx)
+	buyer, err := buyerOf(ctx, authn.KindMember, authn.KindGuest)
 	if err != nil {
 		return nil, err
 	}
@@ -79,8 +79,9 @@ func (u Cart) of(ctx context.Context, buyer string) (*domain.Cart, error) {
 	return domain.NewCart(items, offers, shops, stock), nil
 }
 
-func buyerOf(ctx context.Context) (string, error) {
-	if err := authn.RequireKind(ctx, authn.KindMember); err != nil {
+// buyerOf は、kinds のどれかである呼び出し元の番号を返す。カートはログインの前でも使え、注文は会員だけができる。
+func buyerOf(ctx context.Context, kinds ...authn.Kind) (string, error) {
+	if err := authn.RequireKind(ctx, kinds...); err != nil {
 		return "", err
 	}
 	p, _ := authn.FromContext(ctx)

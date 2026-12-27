@@ -16,7 +16,7 @@ type Read struct {
 
 // Order は本人の注文を返す。他の人の注文は、あることも知らせない。
 func (u Read) Order(ctx context.Context, id string) (*domain.Order, error) {
-	buyer, err := buyerOf(ctx)
+	buyer, err := buyerOf(ctx, authn.KindMember)
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +40,7 @@ func (u Read) Resume(ctx context.Context, id string) (*domain.Order, error) {
 }
 
 func (u Read) Orders(ctx context.Context, before string, limit int32) ([]*domain.Order, error) {
-	buyer, err := buyerOf(ctx)
+	buyer, err := buyerOf(ctx, authn.KindMember)
 	if err != nil {
 		return nil, err
 	}

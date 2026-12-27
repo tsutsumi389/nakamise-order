@@ -13,6 +13,8 @@ import (
 	"unicode/utf8"
 	"uuid"
 
+	"github.com/tsutsumi389/nakamise-service-kit/authn"
+
 	"github.com/tsutsumi389/nakamise-order/internal/domain"
 )
 
@@ -44,7 +46,7 @@ type PlaceInput struct {
 // Do は注文を作り、支払いを進められるところまで進める。
 // 価格や在庫が変わっていたら注文せず、計算し直したカートを返す。
 func (u Place) Do(ctx context.Context, in PlaceInput) (*domain.Order, *domain.Cart, error) {
-	buyer, err := buyerOf(ctx)
+	buyer, err := buyerOf(ctx, authn.KindMember)
 	if err != nil {
 		return nil, nil, err
 	}

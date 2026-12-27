@@ -15,7 +15,7 @@ type Cancel struct{ Store Store }
 
 // ByBuyer は、お客さま本人が取り消す。
 func (u Cancel) ByBuyer(ctx context.Context, sellerOrderID string) (*domain.Order, error) {
-	buyer, err := buyerOf(ctx)
+	buyer, err := buyerOf(ctx, authn.KindMember)
 	if err != nil {
 		return nil, err
 	}

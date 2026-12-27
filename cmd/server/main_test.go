@@ -136,6 +136,21 @@ const (
 	outOfStock = orderv1.OrderFailureReason_ORDER_FAILURE_REASON_OUT_OF_STOCK
 )
 
+// ログインの前でもカートは使えるが、注文は会員だけができる。
+func TestGuestCannotOrder(t *testing.T) {
+	e := start(t)
+	x := e.sku("a", 1000, 5)
+	e.buyer = e.as(authn.Principal{Subject: "guest-1", Kind: authn.KindGuest})
+	c := e.put(x, 1)
+	if len(c.GetShops()) != 1 {
+		t.Fatalf("got %v", c)
+	}
+	_, err := e.buyer.PlaceOrder(t.Context(), connect.NewRequest(request("k", c)))
+	wantCode(t, "ログイン前の注文", err, connect.CodePermissionDenied)
+	_, err = e.buyer.ListOrders(t.Context(), connect.NewRequest(&orderv1.ListOrdersRequest{}))
+	wantCode(t, "ログイン前の注文履歴", err, connect.CodePermissionDenied)
+}
+
 func TestCart(t *testing.T) {
 	e := start(t)
 	ctx, x, y := t.Context(), e.sku("a", 1000, 5), e.sku("b", 1500, 5)
