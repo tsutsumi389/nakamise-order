@@ -169,6 +169,22 @@ func (r *Return) Reject(reason string) (changed bool, err error) {
 	return true, nil
 }
 
+// RefundTaxes は、返品で返す額の、税率ごとの内訳。
+func (so *SellerOrder) RefundTaxes(r *Return) []Tax {
+	var lines []Line
+	shipping := r.Refund
+	for _, l := range so.Lines {
+		for _, rl := range r.Lines {
+			if rl.SKUID == l.SKUID && rl.Accepted > 0 {
+				l.Quantity = rl.Accepted
+				lines = append(lines, l)
+				shipping -= l.Amount()
+			}
+		}
+	}
+	return taxesOf(lines, shipping)
+}
+
 // CompleteReturn は、検品で受け入れた数から返金の額を決める。
 // 送料は、店舗の責任で、この店舗の商品をすべて返したときだけ返す。
 func (so *SellerOrder) CompleteReturn(id string, accepted map[string]int64, note string) (*Return, error) {

@@ -8,7 +8,7 @@ import (
 
 func sold() *SellerOrder {
 	line := func(sku string, price, n int64) Line {
-		return Line{Offer: Offer{SKUID: sku, UnitPrice: price}, Quantity: n}
+		return Line{Offer: Offer{SKUID: sku, UnitPrice: price, Tax: TaxStandard}, Quantity: n}
 	}
 	return &SellerOrder{ID: "so", Status: SellerShipped, ShippingFee: 600, Lines: []Line{line("x", 1000, 2), line("y", 500, 1)}}
 }
@@ -46,6 +46,13 @@ func TestReturnRefund(t *testing.T) {
 		}
 		if r, err = so.CompleteReturn("r", c.accepted, "メモ"); err != nil || r.Refund != c.want || r.Status != c.status {
 			t.Errorf("%s: got %+v %v", name, r, err)
+		}
+		var sum int64
+		for _, tax := range so.RefundTaxes(r) {
+			sum += tax.Taxable
+		}
+		if sum != c.want {
+			t.Errorf("%s: 税率ごとの内訳の合計が %d 円です", name, sum)
 		}
 	}
 }

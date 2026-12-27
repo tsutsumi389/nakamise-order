@@ -131,7 +131,7 @@ func (t *txStore) PublishReturn(ctx context.Context, o *domain.Order, so *domain
 	case domain.ReturnRejected:
 		e = &orderv1.ReturnRejected{ReturnId: r.ID, OrderId: o.ID, SellerOrderId: so.ID}
 	case domain.ReturnRefunding, domain.ReturnNotAccepted:
-		e = &orderv1.ReturnCompleted{ReturnId: r.ID, OrderId: o.ID, SellerOrderId: so.ID, PaymentId: o.PaymentID, RefundYen: r.Refund}
+		e = &orderv1.ReturnCompleted{ReturnId: r.ID, OrderId: o.ID, SellerOrderId: so.ID, PaymentId: o.PaymentID, RefundYen: r.Refund, Taxes: convert.Taxes(so.RefundTaxes(r))}
 	default:
 		return fmt.Errorf("返品の状態 %s には、知らせるイベントがありません", r.Status)
 	}

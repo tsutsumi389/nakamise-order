@@ -111,9 +111,7 @@ func SellerOrder(so domain.SellerOrder) *orderv1.SellerOrder {
 			UnitPriceYen: l.UnitPrice, Quantity: l.Quantity, AmountYen: l.Amount(), TaxCategory: TaxCategory[l.Tax],
 		})
 	}
-	for _, t := range so.Taxes {
-		res.Taxes = append(res.Taxes, &orderv1.TaxSummary{TaxCategory: TaxCategory[t.Category], RateBps: int32(t.RateBps), TaxableYen: t.Taxable, TaxYen: t.Amount})
-	}
+	res.Taxes = Taxes(so.Taxes)
 	return res
 }
 
@@ -160,6 +158,15 @@ func ReturnLines(lines []domain.ReturnLine) []*orderv1.ReturnLine {
 	res := make([]*orderv1.ReturnLine, len(lines))
 	for i, l := range lines {
 		res[i] = &orderv1.ReturnLine{SkuId: l.SKUID, Quantity: l.Quantity, AcceptedQuantity: l.Accepted}
+	}
+	return res
+}
+
+// Taxes は、税率ごとの内訳を返す。
+func Taxes(taxes []domain.Tax) []*orderv1.TaxSummary {
+	res := make([]*orderv1.TaxSummary, len(taxes))
+	for i, t := range taxes {
+		res[i] = &orderv1.TaxSummary{TaxCategory: TaxCategory[t.Category], RateBps: int32(t.RateBps), TaxableYen: t.Taxable, TaxYen: t.Amount}
 	}
 	return res
 }
