@@ -65,7 +65,7 @@ func TestCartIssues(t *testing.T) {
 func newOrder() *Order {
 	n := 0
 	id := func() string { n++; return fmt.Sprint("id", n) }
-	return NewOrder(id, "N", "buyer", NewCart(fixture()), Address{}, time.Now())
+	return NewOrder(id, "N", "buyer", "", NewCart(fixture()), Address{}, time.Now())
 }
 
 func TestTaxIsRoundedOncePerRate(t *testing.T) {

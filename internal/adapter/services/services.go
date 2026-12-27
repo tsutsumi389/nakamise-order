@@ -1,4 +1,4 @@
-// Package services は、catalog、seller、inventory、payment、fulfillment のAPIを呼ぶ。
+// Package services は、catalog、seller、inventory、payment、fulfillment、promotion のAPIを呼ぶ。
 package services
 
 import (
@@ -12,8 +12,11 @@ import (
 	"github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/fulfillment/v1/fulfillmentv1connect"
 	inventoryv1 "github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/inventory/v1"
 	"github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/inventory/v1/inventoryv1connect"
+	orderv1 "github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/order/v1"
 	paymentv1 "github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/payment/v1"
 	"github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/payment/v1/paymentv1connect"
+	promotionv1 "github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/promotion/v1"
+	"github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/promotion/v1/promotionv1connect"
 	sellerv1 "github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/seller/v1"
 	"github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/seller/v1/sellerv1connect"
 	"golang.org/x/sync/errgroup"
@@ -29,6 +32,7 @@ type Services struct {
 	inventory   inventoryv1connect.InventoryServiceClient
 	payment     paymentv1connect.PaymentServiceClient
 	fulfillment fulfillmentv1connect.FulfillmentServiceClient
+	promotion   promotionv1connect.PromotionServiceClient
 }
 
 func New(c *http.Client, url string, opts connect.ClientOption) *Services {
@@ -38,6 +42,7 @@ func New(c *http.Client, url string, opts connect.ClientOption) *Services {
 		inventory:   inventoryv1connect.NewInventoryServiceClient(c, url, opts),
 		payment:     paymentv1connect.NewPaymentServiceClient(c, url, opts),
 		fulfillment: fulfillmentv1connect.NewFulfillmentServiceClient(c, url, opts),
+		promotion:   promotionv1connect.NewPromotionServiceClient(c, url, opts),
 	}
 }
 
@@ -131,6 +136,72 @@ func (s *Services) ConfirmReservation(ctx context.Context, id string) error {
 func (s *Services) ReleaseReservation(ctx context.Context, id string) error {
 	_, err := s.inventory.ReleaseReservation(ctx, connect.NewRequest(&inventoryv1.ReleaseReservationRequest{ReservationId: id}))
 	return err
+}
+
+func (s *Services) Quote(ctx context.Context, d domain.DiscountRequest) (domain.Discount, error) {
+	r, err := s.promotion.QuoteDiscount(ctx, connect.NewRequest(&promotionv1.QuoteDiscountRequest{Input: discountInput(d)}))
+	if err != nil {
+		return domain.Discount{}, err
+	}
+	return discount(r.Msg.GetDiscount()), nil
+}
+
+func (s *Services) HoldDiscount(ctx context.Context, orderID string, d domain.DiscountRequest) (domain.Discount, error) {
+	r, err := s.promotion.HoldDiscount(ctx, connect.NewRequest(&promotionv1.HoldDiscountRequest{
+		OrderId: orderID, Input: discountInput(d), TtlSeconds: int32(domain.DiscountHold.Seconds()),
+	}))
+	if err != nil {
+		return domain.Discount{}, unavailable(err)
+	}
+	return discount(r.Msg.GetDiscount()), nil
+}
+
+func (s *Services) ConfirmDiscount(ctx context.Context, orderID string) error {
+	_, err := s.promotion.ConfirmDiscount(ctx, connect.NewRequest(&promotionv1.ConfirmDiscountRequest{OrderId: orderID}))
+	return unavailable(err)
+}
+
+func (s *Services) ReleaseDiscount(ctx context.Context, orderID string) error {
+	_, err := s.promotion.ReleaseDiscount(ctx, connect.NewRequest(&promotionv1.ReleaseDiscountRequest{OrderId: orderID}))
+	return err
+}
+
+func unavailable(err error) error {
+	if connect.CodeOf(err) == connect.CodeFailedPrecondition {
+		return usecase.ErrDiscountUnavailable
+	}
+	return err
+}
+
+func discountInput(r domain.DiscountRequest) *promotionv1.DiscountInput {
+	in := &promotionv1.DiscountInput{BuyerSubject: r.Buyer, CouponCode: r.Coupon, Points: r.Points}
+	for _, s := range r.Shops {
+		in.Shops = append(in.Shops, &promotionv1.DiscountShop{ShopId: s.ID, ItemsTotalYen: s.ItemsTotal, ShippingFeeYen: s.ShippingFee})
+	}
+	return in
+}
+
+var couponIssues = map[orderv1.CouponIssue]domain.CouponIssue{
+	orderv1.CouponIssue_COUPON_ISSUE_UNSPECIFIED:  domain.CouponOK,
+	orderv1.CouponIssue_COUPON_ISSUE_MIN_PURCHASE: domain.CouponMinPurchase,
+	orderv1.CouponIssue_COUPON_ISSUE_USED_UP:      domain.CouponUsedUp,
+}
+
+func discount(d *promotionv1.Discount) domain.Discount {
+	issue, ok := couponIssues[d.GetCouponIssue()]
+	if !ok {
+		issue = domain.CouponNotFound
+	}
+	res := domain.Discount{
+		Promotion: domain.Promotion{
+			CouponName: d.GetCouponName(), Issue: issue, Balance: d.GetPointsBalance(), MaxPoints: d.GetMaxPoints(), Earn: d.GetPointsToEarn(),
+		},
+		Shops: map[string]domain.ShopDiscount{},
+	}
+	for _, s := range d.GetShops() {
+		res.Shops[s.GetShopId()] = domain.ShopDiscount{Discount: s.GetDiscountYen(), Mall: s.GetMallDiscountYen(), Points: s.GetPoints()}
+	}
+	return res
 }
 
 func (s *Services) Authorize(ctx context.Context, o *domain.Order) (usecase.Payment, error) {

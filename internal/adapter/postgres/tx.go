@@ -75,14 +75,14 @@ func (t *txStore) PublishConfirmed(ctx context.Context, o *domain.Order) error {
 
 func (t *txStore) PublishCanceled(ctx context.Context, o *domain.Order, so *domain.SellerOrder) error {
 	return t.outbox.Add(ctx, t.tx, so.ShopID, time.Now(), &orderv1.SellerOrderCanceled{
-		OrderId: o.ID, SellerOrderId: so.ID, PaymentId: o.PaymentID, ReservationId: o.ReservationID, RefundYen: so.Total,
-		CanceledBy: convert.CanceledBy[so.CanceledBy],
+		OrderId: o.ID, SellerOrderId: so.ID, PaymentId: o.PaymentID, ReservationId: o.ReservationID, RefundYen: so.Charge(),
+		CanceledBy: convert.CanceledBy[so.CanceledBy], Points: so.Points, MallDiscountYen: so.Mall,
 	})
 }
 
 func (t *txStore) AuditCancel(ctx context.Context, so *domain.SellerOrder, requestedBy string) error {
 	return audit.Record(ctx, t.tx, audit.Entry{ShopID: so.ShopID, Action: "seller_order.cancel", Target: so.ID, Detail: map[string]any{
-		"refund_yen": so.Total, "reason": so.CancelReason, "requested_by": requestedBy,
+		"refund_yen": so.Charge(), "points": so.Points, "reason": so.CancelReason, "requested_by": requestedBy,
 	}})
 }
 
@@ -118,7 +118,7 @@ func (t *txStore) SaveReturn(ctx context.Context, r *domain.Return) error {
 	if err != nil {
 		return err
 	}
-	return t.q.SaveReturn(ctx, sqlcgen.SaveReturnParams{ID: r.ID, Status: string(r.Status), Lines: lines, ShopNote: r.ShopNote, RefundYen: r.Refund})
+	return t.q.SaveReturn(ctx, sqlcgen.SaveReturnParams{ID: r.ID, Status: string(r.Status), Lines: lines, ShopNote: r.ShopNote, RefundYen: r.Refund, RefundPoints: r.Points, MallDiscountYen: r.Mall})
 }
 
 func (t *txStore) PublishReturn(ctx context.Context, o *domain.Order, so *domain.SellerOrder, r *domain.Return) error {
@@ -130,8 +130,11 @@ func (t *txStore) PublishReturn(ctx context.Context, o *domain.Order, so *domain
 		e = &orderv1.ReturnApproved{ReturnId: r.ID, OrderId: o.ID, SellerOrderId: so.ID, Lines: convert.ReturnLines(r.Lines)}
 	case domain.ReturnRejected:
 		e = &orderv1.ReturnRejected{ReturnId: r.ID, OrderId: o.ID, SellerOrderId: so.ID}
-	case domain.ReturnRefunding, domain.ReturnNotAccepted:
-		e = &orderv1.ReturnCompleted{ReturnId: r.ID, OrderId: o.ID, SellerOrderId: so.ID, PaymentId: o.PaymentID, RefundYen: r.Refund, Taxes: convert.Taxes(so.RefundTaxes(r))}
+	case domain.ReturnRefunding, domain.ReturnRefunded, domain.ReturnNotAccepted:
+		e = &orderv1.ReturnCompleted{
+			ReturnId: r.ID, OrderId: o.ID, SellerOrderId: so.ID, PaymentId: o.PaymentID,
+			RefundYen: r.Refund, Points: r.Points, MallDiscountYen: r.Mall, Taxes: convert.Taxes(so.RefundTaxes(r)),
+		}
 	default:
 		return fmt.Errorf("返品の状態 %s には、知らせるイベントがありません", r.Status)
 	}

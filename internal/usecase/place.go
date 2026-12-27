@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 	"uuid"
@@ -37,6 +38,8 @@ type Place struct {
 type PlaceInput struct {
 	Items     []domain.Item // お客さまが確認した中身
 	Total     int64         // お客さまが確認した支払額
+	Coupon    string        `json:",omitempty"`
+	Points    int64         `json:",omitempty"`
 	Address   domain.Address
 	Token     string
 	ReturnURL string
@@ -63,22 +66,27 @@ func (u Place) Do(ctx context.Context, in PlaceInput) (*domain.Order, *domain.Ca
 	if err != nil {
 		return nil, nil, err
 	}
+	in.Coupon = strings.TrimSpace(in.Coupon)
 	hash := hashOf(in)
+	d := discountInput{Coupon: in.Coupon, Points: in.Points}
+	if err := d.validate(); err != nil {
+		return nil, nil, err
+	}
 
 	o, found, err := u.Store.FindOrder(ctx, buyer, in.Key)
 	if err != nil {
 		return nil, nil, err
 	}
 	if !found {
-		cart, err := u.Cart.of(ctx, buyer)
+		cart, err := u.Cart.priced(ctx, buyer, d)
 		if err != nil {
 			return nil, nil, err
 		}
-		if !cart.Orderable() || !cart.Matches(in.Items, in.Total) {
+		if !cart.Orderable() || !cart.Matches(in.Items, in.Total) || cart.Promotion.Issue != domain.CouponOK || cart.Points() != in.Points {
 			return nil, cart, nil
 		}
 		now := time.Now()
-		o = domain.NewOrder(func() string { return uuid.NewV7().String() }, newNumber(), buyer, cart, in.Address, now)
+		o = domain.NewOrder(func() string { return uuid.NewV7().String() }, newNumber(), buyer, in.Coupon, cart, in.Address, now)
 		q := back.Query()
 		q.Set("order", o.ID)
 		back.RawQuery = q.Encode()
@@ -97,9 +105,9 @@ func (u Place) Do(ctx context.Context, in PlaceInput) (*domain.Order, *domain.Ca
 	if o, err = u.Progress.Do(ctx, o.ID); err != nil {
 		return nil, nil, err
 	}
-	if o.FailureReason == domain.FailedOutOfStock && o.PaymentID == "" {
-		// 支払いを始める前に売り切れた。注文は受け付けず、カートを直してもらう。
-		cart, err := u.Cart.of(ctx, buyer)
+	if (o.FailureReason == domain.FailedOutOfStock || o.FailureReason == domain.FailedDiscount) && o.PaymentID == "" {
+		// 支払いを始める前に、売り切れたか、クーポンやポイントを使えなくなった。注文は受け付けず、カートを直してもらう。
+		cart, err := u.Cart.priced(ctx, buyer, d)
 		return nil, cart, err
 	}
 	return o, nil, nil

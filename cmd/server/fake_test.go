@@ -28,8 +28,25 @@ type fake struct {
 	// down に入れた操作は失敗する。lost に入れた操作は、行われるが返答が届かない。
 	down, lost map[string]bool
 	calls      map[string]int
+	charged    int64 // 最後に与信を取った額
+	// coupon は、使えるクーポン。balance は、会員のポイント。holds は、注文のために押さえたもの。
+	coupon  coupon
+	balance int64
+	holds   map[string]*hold
 	// packed は、店舗が発送の準備を始めた店舗別注文。shipped は発送したもの。
 	packed, shipped map[string]bool
+}
+
+// coupon は、店舗ごとに決まった額を引く。
+type coupon struct {
+	code       string
+	shop, mall map[string]int64 // 店舗の負担と、モールの負担
+}
+
+type hold struct {
+	domain.Discount
+	points int64
+	status string // held、confirmed、released
 }
 
 type reservation struct {
@@ -45,7 +62,7 @@ func newFake() *fake {
 			"a": {Name: "店A", AcceptingOrders: true, ShippingFee: 600},
 			"b": {Name: "店B", AcceptingOrders: true, ShippingFee: 800, FreeThreshold: 3000},
 		},
-		reservations: map[string]*reservation{}, payments: map[string]*usecase.Payment{},
+		holds: map[string]*hold{}, reservations: map[string]*reservation{}, payments: map[string]*usecase.Payment{},
 		down: map[string]bool{}, lost: map[string]bool{}, calls: map[string]int{},
 		packed: map[string]bool{}, shipped: map[string]bool{},
 	}
@@ -160,6 +177,62 @@ func (f *fake) expireReservations() {
 	})
 }
 
+func (f *fake) quote(r domain.DiscountRequest) domain.Discount {
+	d := domain.Discount{Promotion: domain.Promotion{Balance: f.balance, MaxPoints: f.balance}, Shops: map[string]domain.ShopDiscount{}}
+	if r.Coupon != "" && r.Coupon != f.coupon.code {
+		d.Issue = domain.CouponNotFound
+	}
+	points := min(r.Points, d.MaxPoints)
+	for _, s := range r.Shops {
+		var sd domain.ShopDiscount
+		if r.Coupon != "" && d.Issue == domain.CouponOK {
+			d.CouponName, sd.Discount, sd.Mall = "見本のクーポン", f.coupon.shop[s.ID], f.coupon.mall[s.ID]
+		}
+		sd.Points, points = points, 0 // 最初の店舗でまとめて使う
+		d.Shops[s.ID] = sd
+	}
+	return d
+}
+
+func (f *fake) Quote(_ context.Context, r domain.DiscountRequest) (d domain.Discount, err error) {
+	return d, f.do("quote", func() error { d = f.quote(r); return nil })
+}
+
+func (f *fake) HoldDiscount(_ context.Context, orderID string, r domain.DiscountRequest) (d domain.Discount, err error) {
+	return d, f.do("hold", func() error {
+		if h := f.holds[orderID]; h != nil {
+			d = h.Discount
+			return nil
+		}
+		if d = f.quote(r); d.Issue != domain.CouponOK || r.Points > d.MaxPoints {
+			return usecase.ErrDiscountUnavailable
+		}
+		f.balance -= r.Points
+		f.holds[orderID] = &hold{Discount: d, points: r.Points, status: "held"}
+		return nil
+	})
+}
+
+func (f *fake) ConfirmDiscount(_ context.Context, orderID string) error {
+	return f.do("confirmDiscount", func() error {
+		if f.holds[orderID].status == "released" {
+			return usecase.ErrDiscountUnavailable
+		}
+		f.holds[orderID].status = "confirmed"
+		return nil
+	})
+}
+
+func (f *fake) ReleaseDiscount(_ context.Context, orderID string) error {
+	return f.do("releaseDiscount", func() error {
+		if h := f.holds[orderID]; h != nil && h.status != "released" {
+			h.status = "released"
+			f.balance += h.points
+		}
+		return nil
+	})
+}
+
 func (f *fake) Authorize(_ context.Context, o *domain.Order) (p usecase.Payment, err error) {
 	err = f.do("authorize", func() error {
 		if f.payments[o.ID] == nil {
@@ -168,6 +241,7 @@ func (f *fake) Authorize(_ context.Context, o *domain.Order) (p usecase.Payment,
 				n.Status = usecase.PaymentAuthorized
 			}
 			n.ID = o.ID
+			f.charged = o.Total
 			f.payments[o.ID] = &n
 		}
 		p = *f.payments[o.ID]

@@ -66,9 +66,14 @@ type Return struct {
 	Detail      string
 	Lines       []ReturnLine
 	ShopNote    string // 断る理由か、検品で気付いたこと
-	Refund      int64
+	Refund      int64  // カードに返す額
+	Points      int64  // 戻すポイント
+	Mall        int64  // モールが負担していた値引き。お客さまには返さない
 	RequestedAt time.Time
 }
+
+// Value は、返品した商品の額。
+func (r *Return) Value() int64 { return r.Refund + r.Points + r.Mall }
 
 // SameRequest は、同じ内容の申し込みかを返す。
 func (r *Return) SameRequest(o *Return) bool {
@@ -169,20 +174,29 @@ func (r *Return) Reject(reason string) (changed bool, err error) {
 	return true, nil
 }
 
-// RefundTaxes は、返品で返す額の、税率ごとの内訳。
-func (so *SellerOrder) RefundTaxes(r *Return) []Tax {
-	var lines []Line
-	shipping := r.Refund
+// returnedNet は、受け入れた商品の、店舗の値引きの後の金額を税区分ごとに返す。r は最後に検品した返品であること。
+func (so *SellerOrder) returnedNet(r *Return) map[TaxCategory]int64 {
+	net := map[TaxCategory]int64{}
 	for _, l := range so.Lines {
 		for _, rl := range r.Lines {
-			if rl.SKUID == l.SKUID && rl.Accepted > 0 {
-				l.Quantity = rl.Accepted
-				lines = append(lines, l)
-				shipping -= l.Amount()
+			if rl.SKUID == l.SKUID {
+				n := so.returned(l.SKUID)
+				net[l.Tax] += l.net(n) - l.net(n-rl.Accepted)
 			}
 		}
 	}
-	return taxesOf(lines, shipping)
+	return net
+}
+
+// RefundTaxes は、返品した商品の額の、税率ごとの内訳。
+func (so *SellerOrder) RefundTaxes(r *Return) []Tax {
+	net := so.returnedNet(r)
+	shipping := r.Value()
+	for _, n := range net {
+		shipping -= n
+	}
+	net[TaxStandard] += shipping
+	return taxesOf(net)
 }
 
 // CompleteReturn は、検品で受け入れた数から返金の額を決める。
@@ -199,21 +213,43 @@ func (so *SellerOrder) CompleteReturn(id string, accepted map[string]int64, note
 		l := &r.Lines[i]
 		l.Accepted = min(max(accepted[l.SKUID], 0), l.Quantity)
 	}
+	var value int64
+	for _, n := range so.returnedNet(r) {
+		value += n
+	}
 	all := true
 	for _, l := range so.Lines {
 		all = all && so.returned(l.SKUID) == l.Quantity
-		for _, rl := range r.Lines {
-			if rl.SKUID == l.SKUID {
-				r.Refund += rl.Accepted * l.UnitPrice
-			}
-		}
 	}
-	if fault, _ := r.Reason.shopFault(); fault && all && r.Refund > 0 {
-		r.Refund += so.ShippingFee
+	if fault, _ := r.Reason.shopFault(); fault && all && value > 0 {
+		value += so.ShippingFee
 	}
-	r.ShopNote, r.Status = note, ReturnRefunding
-	if r.Refund == 0 {
+	so.split(r, value)
+	r.ShopNote = note
+	switch {
+	case value == 0:
 		r.Status = ReturnNotAccepted
+	case r.Refund == 0: // カードに返す額がないので、payment を待たない
+		r.Status = ReturnRefunded
+	default:
+		r.Status = ReturnRefunding
 	}
 	return r, nil
+}
+
+// split は、返品した商品の額を、カード、ポイント、モールが負担した値引きに分ける。
+// モールの値引きは割合で分け、残りは、カードで支払った額まではカードに返し、それを超える分をポイントで返す。
+// これまでの返品との合計で計算し、すべて返すと支払ったときの内訳に合うようにする。
+func (so *SellerOrder) split(r *Return, value int64) {
+	if value == 0 {
+		return
+	}
+	var before Return
+	for _, old := range so.Returns {
+		before.Refund, before.Points, before.Mall = before.Refund+old.Refund, before.Points+old.Points, before.Mall+old.Mall
+	}
+	sum := before.Value() + value
+	mall := so.Mall * sum / so.Total
+	cash := min(sum-mall, so.Charge())
+	r.Refund, r.Points, r.Mall = cash-before.Refund, sum-mall-cash-before.Points, mall-before.Mall
 }

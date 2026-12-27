@@ -33,6 +33,7 @@ const (
 	FailedAuthentication FailureReason = "authentication_failed"
 	FailedExpired        FailureReason = "expired"
 	FailedOutOfStock     FailureReason = "out_of_stock"
+	FailedDiscount       FailureReason = "discount_unavailable" // クーポンかポイントを使えなくなった
 )
 
 // SellerStatus は店舗別注文の状態。
@@ -66,14 +67,18 @@ type SellerOrder struct {
 	Lines                []Line
 	ItemsTotal           int64
 	ShippingFee          int64
-	Total                int64
-	Taxes                []Tax
-	CanceledBy           CanceledBy
-	CancelReason         string
-	Refunded             int64
-	Delivery             Delivery
-	Returns              []Return // 新しい順
+	ShopDiscount
+	Total        int64 // 店舗の売上。モールが負担する値引きとポイントは引かない
+	Taxes        []Tax
+	CanceledBy   CanceledBy
+	CancelReason string
+	Refunded     int64
+	Delivery     Delivery
+	Returns      []Return // 新しい順
 }
+
+// Charge は、カードで支払う額のうち、この店舗の分。
+func (so *SellerOrder) Charge() int64 { return so.Total - so.Mall - so.Points }
 
 // Order は、1回の支払いでまとめて買う注文。
 type Order struct {
@@ -82,7 +87,9 @@ type Order struct {
 	Status            Status
 	FailureReason     FailureReason
 	SellerOrders      []SellerOrder
-	Total             int64
+	Total             int64 // カードで支払う額
+	CouponCode        string
+	CouponName        string
 	Address           Address
 	PlacedAt          time.Time
 
@@ -96,17 +103,28 @@ type Order struct {
 	Attempts         int
 }
 
-// NewOrder は、確認済みのカートから支払い待ちの注文を作る。newID は呼ぶたびに新しいIDを返す。
-func NewOrder(newID func() string, number, buyer string, c *Cart, a Address, now time.Time) *Order {
-	o := &Order{ID: newID(), Number: number, Buyer: buyer, Status: AwaitingPayment, Address: a, PlacedAt: now, ExpiresAt: now.Add(PaymentWindow)}
+// NewOrder は、確認済みのカートから支払い待ちの注文を作る。coupon は使うクーポンのコードで、なければ空。newID は呼ぶたびに新しいIDを返す。
+func NewOrder(newID func() string, number, buyer, coupon string, c *Cart, a Address, now time.Time) *Order {
+	o := &Order{
+		ID: newID(), Number: number, Buyer: buyer, Status: AwaitingPayment, CouponCode: coupon, CouponName: c.Promotion.CouponName,
+		Address: a, PlacedAt: now, ExpiresAt: now.Add(PaymentWindow),
+	}
 	for _, s := range c.Shops {
-		so := SellerOrder{ID: newID(), ShopID: s.ID, ShopName: s.Name, Status: SellerPending, ItemsTotal: s.ItemsTotal, ShippingFee: s.ShippingFee, Total: s.Total()}
+		so := SellerOrder{
+			ID: newID(), ShopID: s.ID, ShopName: s.Name, Status: SellerPending,
+			ItemsTotal: s.ItemsTotal, ShippingFee: s.ShippingFee, ShopDiscount: s.ShopDiscount, Total: s.Total(),
+		}
 		for _, l := range s.Lines {
 			so.Lines = append(so.Lines, l.Line)
 		}
-		so.Taxes = taxesOf(so.Lines, so.ShippingFee)
+		spread(so.Lines, so.Discount)
+		net := map[TaxCategory]int64{TaxStandard: so.ShippingFee}
+		for _, l := range so.Lines {
+			net[l.Tax] += l.net(l.Quantity)
+		}
+		so.Taxes = taxesOf(net)
 		o.SellerOrders = append(o.SellerOrders, so)
-		o.Total += so.Total
+		o.Total += so.Charge()
 	}
 	return o
 }

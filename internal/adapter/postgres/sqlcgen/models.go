@@ -39,6 +39,8 @@ type Order struct {
 	NextCheckAt        time.Time
 	Attempts           int32
 	UpdatedAt          time.Time
+	CouponCode         string
+	CouponName         string
 }
 
 type OrderLine struct {
@@ -52,41 +54,47 @@ type OrderLine struct {
 	UnitPriceYen  int64
 	Quantity      int64
 	TaxCategory   string
+	DiscountYen   int64
 }
 
 type Return struct {
-	ID             string
-	SellerOrderID  string
-	ShopID         string
-	IdempotencyKey string
-	Status         string
-	Reason         string
-	Detail         string
-	Lines          []byte
-	ShopNote       string
-	RefundYen      int64
-	RequestedAt    time.Time
-	UpdatedAt      time.Time
+	ID              string
+	SellerOrderID   string
+	ShopID          string
+	IdempotencyKey  string
+	Status          string
+	Reason          string
+	Detail          string
+	Lines           []byte
+	ShopNote        string
+	RefundYen       int64
+	RequestedAt     time.Time
+	UpdatedAt       time.Time
+	RefundPoints    int64
+	MallDiscountYen int64
 }
 
 type SellerOrder struct {
-	ID             string
-	OrderID        string
-	ShopID         string
-	ShopName       string
-	Status         string
-	ItemsTotalYen  int64
-	ShippingFeeYen int64
-	TotalYen       int64
-	Taxes          []byte
-	CanceledBy     string
-	CancelReason   string
-	RefundedYen    int64
-	UpdatedAt      time.Time
-	CarrierName    string
-	TrackingNumber string
-	TrackingUrl    string
-	TrackedAt      pgtype.Timestamptz
-	ShippedAt      pgtype.Timestamptz
-	DeliveredAt    pgtype.Timestamptz
+	ID              string
+	OrderID         string
+	ShopID          string
+	ShopName        string
+	Status          string
+	ItemsTotalYen   int64
+	ShippingFeeYen  int64
+	TotalYen        int64
+	Taxes           []byte
+	CanceledBy      string
+	CancelReason    string
+	RefundedYen     int64
+	UpdatedAt       time.Time
+	CarrierName     string
+	TrackingNumber  string
+	TrackingUrl     string
+	TrackedAt       pgtype.Timestamptz
+	ShippedAt       pgtype.Timestamptz
+	DeliveredAt     pgtype.Timestamptz
+	DiscountYen     int64
+	MallDiscountYen int64
+	Points          int64
 }

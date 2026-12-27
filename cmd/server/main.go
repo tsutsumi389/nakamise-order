@@ -41,7 +41,7 @@ func main() {
 // setup はAPI、イベントの処理、定期処理を組み立てる。
 func setup(a *app.App, others usecase.Services, returnOrigins []string) error {
 	store := postgres.NewStore(a.DB, kitevent.NewOutbox(a.Name))
-	cart := usecase.Cart{Store: store, Services: others}
+	cart := usecase.Cart{Store: store, Services: others, Log: a.Log}
 	progress := usecase.Progress{Store: store, Services: others, Log: a.Log}
 	h := &rpc.Handler{
 		Cart:   cart,

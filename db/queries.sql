@@ -15,17 +15,18 @@ SELECT count(*) FROM cart_items WHERE buyer = $1;
 
 -- name: InsertOrder :execrows
 INSERT INTO orders (id, number, buyer, idempotency_key, request_hash, status, total_yen, shipping_address, placed_at,
-                    payment_method_token, return_url, expires_at, next_check_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                    payment_method_token, return_url, expires_at, next_check_at, coupon_code, coupon_name)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 ON CONFLICT (buyer, idempotency_key) DO NOTHING;
 
 -- name: InsertSellerOrder :exec
-INSERT INTO seller_orders (id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
+INSERT INTO seller_orders (id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes,
+                           discount_yen, mall_discount_yen, points)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12);
 
 -- name: InsertOrderLine :exec
-INSERT INTO order_lines (seller_order_id, position, sku_id, product_id, product_name, sku_name, image_url, unit_price_yen, quantity, tax_category)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10);
+INSERT INTO order_lines (seller_order_id, position, sku_id, product_id, product_name, sku_name, image_url, unit_price_yen, quantity, tax_category, discount_yen)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11);
 
 -- name: FindOrder :one
 SELECT * FROM orders WHERE buyer = $1 AND idempotency_key = $2;
@@ -108,4 +109,4 @@ INSERT INTO returns (id, seller_order_id, shop_id, idempotency_key, status, reas
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
 
 -- name: SaveReturn :exec
-UPDATE returns SET status = $2, lines = $3, shop_note = $4, refund_yen = $5, updated_at = now() WHERE id = $1;
+UPDATE returns SET status = $2, lines = $3, shop_note = $4, refund_yen = $5, refund_points = $6, mall_discount_yen = $7, updated_at = now() WHERE id = $1;

@@ -10,7 +10,7 @@ func sold() *SellerOrder {
 	line := func(sku string, price, n int64) Line {
 		return Line{Offer: Offer{SKUID: sku, UnitPrice: price, Tax: TaxStandard}, Quantity: n}
 	}
-	return &SellerOrder{ID: "so", Status: SellerShipped, ShippingFee: 600, Lines: []Line{line("x", 1000, 2), line("y", 500, 1)}}
+	return &SellerOrder{ID: "so", Status: SellerShipped, ShippingFee: 600, Total: 3100, Lines: []Line{line("x", 1000, 2), line("y", 500, 1)}}
 }
 
 func asked(reason ReturnReason, lines ...ReturnLine) Return {

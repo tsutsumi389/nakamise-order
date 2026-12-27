@@ -77,7 +77,7 @@ func (s *Store) InsertOrder(ctx context.Context, o *domain.Order, firstCheck tim
 		q := sqlcgen.New(tx)
 		n, err := q.InsertOrder(ctx, sqlcgen.InsertOrderParams{
 			ID: o.ID, Number: o.Number, Buyer: o.Buyer, IdempotencyKey: o.Key, RequestHash: o.RequestHash, Status: string(o.Status),
-			TotalYen: o.Total, ShippingAddress: address, PlacedAt: o.PlacedAt, PaymentMethodToken: o.Token, ReturnUrl: o.ReturnURL,
+			TotalYen: o.Total, CouponCode: o.CouponCode, CouponName: o.CouponName, ShippingAddress: address, PlacedAt: o.PlacedAt, PaymentMethodToken: o.Token, ReturnUrl: o.ReturnURL,
 			ExpiresAt: o.ExpiresAt, NextCheckAt: firstCheck,
 		})
 		if err != nil {
@@ -99,13 +99,14 @@ func (s *Store) InsertOrder(ctx context.Context, o *domain.Order, firstCheck tim
 			if err := q.InsertSellerOrder(ctx, sqlcgen.InsertSellerOrderParams{
 				ID: so.ID, OrderID: o.ID, ShopID: so.ShopID, ShopName: so.ShopName, Status: string(so.Status),
 				ItemsTotalYen: so.ItemsTotal, ShippingFeeYen: so.ShippingFee, TotalYen: so.Total, Taxes: taxes,
+				DiscountYen: so.Discount, MallDiscountYen: so.Mall, Points: so.Points,
 			}); err != nil {
 				return err
 			}
 			for i, l := range so.Lines {
 				if err := q.InsertOrderLine(ctx, sqlcgen.InsertOrderLineParams{
 					SellerOrderID: so.ID, Position: int32(i), SkuID: l.SKUID, ProductID: l.ProductID, ProductName: l.ProductName, SkuName: l.SKUName,
-					ImageUrl: l.ImageURL, UnitPriceYen: l.UnitPrice, Quantity: l.Quantity, TaxCategory: string(l.Tax),
+					ImageUrl: l.ImageURL, UnitPriceYen: l.UnitPrice, Quantity: l.Quantity, TaxCategory: string(l.Tax), DiscountYen: l.Discount,
 				}); err != nil {
 					return err
 				}
@@ -291,7 +292,7 @@ func assemble(ctx context.Context, q *sqlcgen.Queries, rows []sqlcgen.Order, sel
 	}
 	lines := map[string][]domain.Line{}
 	for _, l := range lineRows {
-		lines[l.SellerOrderID] = append(lines[l.SellerOrderID], domain.Line{Quantity: l.Quantity, Offer: domain.Offer{
+		lines[l.SellerOrderID] = append(lines[l.SellerOrderID], domain.Line{Quantity: l.Quantity, Discount: l.DiscountYen, Offer: domain.Offer{
 			SKUID: l.SkuID, ProductID: l.ProductID, ProductName: l.ProductName, SKUName: l.SkuName, ImageURL: l.ImageUrl,
 			UnitPrice: l.UnitPriceYen, Tax: domain.TaxCategory(l.TaxCategory),
 		}})
@@ -304,7 +305,7 @@ func assemble(ctx context.Context, q *sqlcgen.Queries, rows []sqlcgen.Order, sel
 	for _, r := range returnRows {
 		ret := domain.Return{
 			ID: r.ID, Key: r.IdempotencyKey, Status: domain.ReturnStatus(r.Status), Reason: domain.ReturnReason(r.Reason), Detail: r.Detail,
-			ShopNote: r.ShopNote, Refund: r.RefundYen, RequestedAt: r.RequestedAt,
+			ShopNote: r.ShopNote, Refund: r.RefundYen, Points: r.RefundPoints, Mall: r.MallDiscountYen, RequestedAt: r.RequestedAt,
 		}
 		if err := json.Unmarshal(r.Lines, &ret.Lines); err != nil {
 			return nil, fmt.Errorf("返品 %s の商品: %w", r.ID, err)
@@ -316,7 +317,7 @@ func assemble(ctx context.Context, q *sqlcgen.Queries, rows []sqlcgen.Order, sel
 	for i, r := range rows {
 		o := &domain.Order{
 			ID: r.ID, Number: r.Number, Buyer: r.Buyer, Key: r.IdempotencyKey, RequestHash: r.RequestHash, Status: domain.Status(r.Status),
-			FailureReason: domain.FailureReason(r.FailureReason), Total: r.TotalYen, PlacedAt: r.PlacedAt, Token: r.PaymentMethodToken,
+			FailureReason: domain.FailureReason(r.FailureReason), Total: r.TotalYen, CouponCode: r.CouponCode, CouponName: r.CouponName, PlacedAt: r.PlacedAt, Token: r.PaymentMethodToken,
 			ReturnURL: r.ReturnUrl, ReservationID: r.ReservationID, ReservationRound: int(r.ReservationRound), PaymentID: r.PaymentID,
 			ActionURL: r.ActionUrl, ExpiresAt: r.ExpiresAt, Attempts: int(r.Attempts),
 		}
@@ -329,7 +330,8 @@ func assemble(ctx context.Context, q *sqlcgen.Queries, rows []sqlcgen.Order, sel
 		so := domain.SellerOrder{
 			ID: s.ID, ShopID: s.ShopID, ShopName: s.ShopName, Status: domain.SellerStatus(s.Status), Lines: lines[s.ID],
 			ItemsTotal: s.ItemsTotalYen, ShippingFee: s.ShippingFeeYen, Total: s.TotalYen,
-			CanceledBy: domain.CanceledBy(s.CanceledBy), CancelReason: s.CancelReason, Refunded: s.RefundedYen,
+			ShopDiscount: domain.ShopDiscount{Discount: s.DiscountYen, Mall: s.MallDiscountYen, Points: s.Points},
+			CanceledBy:   domain.CanceledBy(s.CanceledBy), CancelReason: s.CancelReason, Refunded: s.RefundedYen,
 			Delivery: domain.Delivery{
 				Tracking:  domain.Tracking{CarrierName: s.CarrierName, Number: s.TrackingNumber, URL: s.TrackingUrl},
 				TrackedAt: s.TrackedAt.Time, ShippedAt: s.ShippedAt.Time, DeliveredAt: s.DeliveredAt.Time,

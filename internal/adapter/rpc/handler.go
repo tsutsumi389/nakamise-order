@@ -26,8 +26,8 @@ type Handler struct {
 	Return usecase.Return
 }
 
-func (h *Handler) GetCart(ctx context.Context, _ *connect.Request[orderv1.GetCartRequest]) (*connect.Response[orderv1.GetCartResponse], error) {
-	c, err := h.Cart.Get(ctx)
+func (h *Handler) GetCart(ctx context.Context, req *connect.Request[orderv1.GetCartRequest]) (*connect.Response[orderv1.GetCartResponse], error) {
+	c, err := h.Cart.Get(ctx, req.Msg.GetCouponCode(), req.Msg.GetPoints())
 	if err != nil {
 		return nil, toError(err)
 	}
@@ -49,6 +49,7 @@ func (h *Handler) PlaceOrder(ctx context.Context, req *connect.Request[orderv1.P
 	m, a := req.Msg, req.Msg.GetShippingAddress()
 	in := usecase.PlaceInput{
 		Total: m.GetExpectedTotalYen(), Token: m.GetPaymentMethodToken(), ReturnURL: m.GetReturnUrl(), Key: m.GetIdempotencyKey(),
+		Coupon: m.GetCouponCode(), Points: m.GetPoints(),
 		Address: domain.Address{
 			Recipient: a.GetRecipientName(), PostalCode: a.GetPostalCode(), Prefecture: a.GetPrefecture(),
 			Line1: a.GetAddressLine1(), Line2: a.GetAddressLine2(), Phone: a.GetPhoneNumber(),
@@ -261,7 +262,7 @@ func toError(err error) error {
 	for code, targets := range map[connect.Code][]error{
 		connect.CodeInvalidArgument: {
 			domain.ErrInvalidQuantity, domain.ErrInvalidAddress, domain.ErrReasonRequired, domain.ErrInvalidReturn,
-			usecase.ErrInvalidKey, usecase.ErrInvalidToken, usecase.ErrInvalidReturnURL,
+			usecase.ErrInvalidKey, usecase.ErrInvalidToken, usecase.ErrInvalidReturnURL, usecase.ErrInvalidDiscount,
 		},
 		connect.CodeFailedPrecondition: {
 			domain.ErrCartFull, domain.ErrNotPurchasable, domain.ErrNotCancelable, domain.ErrPreparing, domain.ErrShipped,

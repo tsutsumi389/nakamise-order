@@ -25,7 +25,7 @@ const (
 
 // Progress は、支払い待ちの注文を先に進める。
 //
-// 引当、与信、引当の確定、売上の確定の順に行う。どこで止まっても、保存した状態から続きを行える。
+// 引当、与信、引当の確定、売上の確定の順に行う。クーポンとポイントは、引当と同じときに押さえて確定する。どこで止まっても、保存した状態から続きを行える。
 // 他のサービスへの依頼は、どれも同じ鍵で何度送っても1回だけ行われる。
 type Progress struct {
 	Store    Store
@@ -78,6 +78,13 @@ func (u Progress) advance(ctx context.Context, o *domain.Order) error {
 			return u.fail(ctx, o, domain.FailedOutOfStock)
 		}
 	}
+	if first {
+		if err := u.holdDiscount(ctx, o); errors.Is(err, ErrDiscountUnavailable) {
+			return u.fail(ctx, o, domain.FailedDiscount)
+		} else if err != nil {
+			return err
+		}
+	}
 	p, err := u.payment(ctx, o)
 	if err != nil {
 		return err
@@ -121,6 +128,19 @@ func (u Progress) reserve(ctx context.Context, o *domain.Order) (bool, error) {
 	return true, u.Store.SaveProgress(ctx, o)
 }
 
+// holdDiscount は、使うクーポンとポイントを押さえる。使わなければ何もしない。
+func (u Progress) holdDiscount(ctx context.Context, o *domain.Order) error {
+	r, ok := o.DiscountRequest()
+	if !ok {
+		return nil
+	}
+	d, err := u.Services.HoldDiscount(ctx, o.ID, r)
+	if err == nil && !o.SameDiscount(d) { // 確認した後に内容が変わった
+		return ErrDiscountUnavailable
+	}
+	return err
+}
+
 func (u Progress) payment(ctx context.Context, o *domain.Order) (Payment, error) {
 	first := o.PaymentID == ""
 	var p Payment
@@ -152,19 +172,19 @@ func (u Progress) settle(ctx context.Context, o *domain.Order) error {
 			return rerr
 		}
 		if !ok {
-			p, err := u.Services.CancelPayment(ctx, o.PaymentID)
-			if err != nil {
-				return err
-			}
-			if p.Status != PaymentCanceled && p.Status != PaymentFailed {
-				return fmt.Errorf("与信を取り消せませんでした: 状態 %d", p.Status)
-			}
-			return u.fail(ctx, o, domain.FailedOutOfStock)
+			return u.cancelAndFail(ctx, o, domain.FailedOutOfStock)
 		}
 		err = u.Services.ConfirmReservation(ctx, o.ReservationID)
 	}
 	if err != nil {
 		return err
+	}
+	if _, ok := o.DiscountRequest(); ok {
+		if err := u.Services.ConfirmDiscount(ctx, o.ID); errors.Is(err, ErrDiscountUnavailable) {
+			return u.cancelAndFail(ctx, o, domain.FailedDiscount)
+		} else if err != nil {
+			return err
+		}
 	}
 	p, err := u.Services.CapturePayment(ctx, o.PaymentID)
 	if err != nil {
@@ -181,6 +201,18 @@ func (u Progress) settle(ctx context.Context, o *domain.Order) error {
 	return fmt.Errorf("売上を確定できませんでした: 状態 %d", p.Status)
 }
 
+// cancelAndFail は、売上を確定する前の与信を取り消してから、注文を不成立にする。
+func (u Progress) cancelAndFail(ctx context.Context, o *domain.Order, r domain.FailureReason) error {
+	p, err := u.Services.CancelPayment(ctx, o.PaymentID)
+	if err != nil {
+		return err
+	}
+	if p.Status != PaymentCanceled && p.Status != PaymentFailed {
+		return fmt.Errorf("与信を取り消せませんでした: 状態 %d", p.Status)
+	}
+	return u.fail(ctx, o, r)
+}
+
 func (u Progress) confirm(ctx context.Context, o *domain.Order) error {
 	return u.finish(ctx, o, func(o *domain.Order) { o.Confirm() }, func(tx Tx, o *domain.Order) error {
 		if err := tx.RemoveFromCart(ctx, o); err != nil {
@@ -190,10 +222,15 @@ func (u Progress) confirm(ctx context.Context, o *domain.Order) error {
 	})
 }
 
-// fail は、引当を戻してから注文を不成立にする。
+// fail は、引当と、クーポンとポイントを戻してから注文を不成立にする。
 func (u Progress) fail(ctx context.Context, o *domain.Order, r domain.FailureReason) error {
 	if o.ReservationID != "" {
 		if err := u.Services.ReleaseReservation(ctx, o.ReservationID); err != nil {
+			return err
+		}
+	}
+	if _, ok := o.DiscountRequest(); ok {
+		if err := u.Services.ReleaseDiscount(ctx, o.ID); err != nil {
 			return err
 		}
 	}

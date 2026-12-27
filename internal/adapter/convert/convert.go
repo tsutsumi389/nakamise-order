@@ -57,6 +57,7 @@ var failureReason = map[domain.FailureReason]orderv1.OrderFailureReason{
 	domain.FailedAuthentication: orderv1.OrderFailureReason_ORDER_FAILURE_REASON_AUTHENTICATION_FAILED,
 	domain.FailedExpired:        orderv1.OrderFailureReason_ORDER_FAILURE_REASON_EXPIRED,
 	domain.FailedOutOfStock:     orderv1.OrderFailureReason_ORDER_FAILURE_REASON_OUT_OF_STOCK,
+	domain.FailedDiscount:       orderv1.OrderFailureReason_ORDER_FAILURE_REASON_DISCOUNT_UNAVAILABLE,
 }
 
 var cartIssue = map[domain.Issue]orderv1.CartIssue{
@@ -65,10 +66,20 @@ var cartIssue = map[domain.Issue]orderv1.CartIssue{
 	domain.IssueInsufficientQty: orderv1.CartIssue_CART_ISSUE_INSUFFICIENT_STOCK,
 }
 
+var couponIssue = map[domain.CouponIssue]orderv1.CouponIssue{
+	domain.CouponNotFound:    orderv1.CouponIssue_COUPON_ISSUE_NOT_FOUND,
+	domain.CouponMinPurchase: orderv1.CouponIssue_COUPON_ISSUE_MIN_PURCHASE,
+	domain.CouponUsedUp:      orderv1.CouponIssue_COUPON_ISSUE_USED_UP,
+}
+
 func Cart(c *domain.Cart) *orderv1.Cart {
-	res := &orderv1.Cart{TotalYen: c.Total(), Orderable: c.Orderable()}
+	res := &orderv1.Cart{
+		TotalYen: c.Total(), Orderable: c.Orderable(), MallDiscountYen: c.MallDiscount(), Points: c.Points(),
+		CouponName: c.Promotion.CouponName, CouponIssue: couponIssue[c.Promotion.Issue],
+		PointsBalance: c.Promotion.Balance, MaxPoints: c.Promotion.MaxPoints, PointsToEarn: c.Promotion.Earn,
+	}
 	for _, s := range c.Shops {
-		shop := &orderv1.CartShop{ShopId: s.ID, ShopName: s.Name, ItemsTotalYen: s.ItemsTotal, ShippingFeeYen: s.ShippingFee, TotalYen: s.Total()}
+		shop := &orderv1.CartShop{ShopId: s.ID, ShopName: s.Name, ItemsTotalYen: s.ItemsTotal, ShippingFeeYen: s.ShippingFee, TotalYen: s.Total(), DiscountYen: s.Discount}
 		for _, l := range s.Lines {
 			line := &orderv1.CartLine{
 				SkuId: l.SKUID, ProductId: l.ProductID, ProductName: l.ProductName, SkuName: l.SKUName, ImageUrl: l.ImageURL,
@@ -87,7 +98,7 @@ func Cart(c *domain.Cart) *orderv1.Cart {
 func Order(o *domain.Order) *orderv1.Order {
 	res := &orderv1.Order{
 		Id: o.ID, Number: o.Number, Status: orderStatus[o.Status], FailureReason: failureReason[o.FailureReason],
-		TotalYen: o.Total, ShippingAddress: address(o.Address), PlacedAt: timestamppb.New(o.PlacedAt),
+		TotalYen: o.Total, CouponName: o.CouponName, ShippingAddress: address(o.Address), PlacedAt: timestamppb.New(o.PlacedAt),
 	}
 	for _, so := range o.SellerOrders {
 		res.SellerOrders = append(res.SellerOrders, SellerOrder(so))
@@ -99,6 +110,7 @@ func SellerOrder(so domain.SellerOrder) *orderv1.SellerOrder {
 	res := &orderv1.SellerOrder{
 		Id: so.ID, ShopId: so.ShopID, ShopName: so.ShopName, Status: SellerStatus[so.Status],
 		ItemsTotalYen: so.ItemsTotal, ShippingFeeYen: so.ShippingFee, TotalYen: so.Total,
+		DiscountYen: so.Discount, MallDiscountYen: so.Mall, Points: so.Points,
 		CanceledBy: CanceledBy[so.CanceledBy], CancelReason: so.CancelReason, RefundedYen: so.Refunded,
 		Delivery: delivery(so.Delivery), Cancelable: so.Status == domain.SellerConfirmed, Returnable: so.Returnable(time.Now()),
 	}
@@ -108,7 +120,7 @@ func SellerOrder(so domain.SellerOrder) *orderv1.SellerOrder {
 	for _, l := range so.Lines {
 		res.Lines = append(res.Lines, &orderv1.OrderLine{
 			SkuId: l.SKUID, ProductId: l.ProductID, ProductName: l.ProductName, SkuName: l.SKUName, ImageUrl: l.ImageURL,
-			UnitPriceYen: l.UnitPrice, Quantity: l.Quantity, AmountYen: l.Amount(), TaxCategory: TaxCategory[l.Tax],
+			UnitPriceYen: l.UnitPrice, Quantity: l.Quantity, AmountYen: l.Amount(), DiscountYen: l.Discount, TaxCategory: TaxCategory[l.Tax],
 		})
 	}
 	res.Taxes = Taxes(so.Taxes)
@@ -150,7 +162,7 @@ func timestamp(t time.Time) *timestamppb.Timestamp {
 func Return(sellerOrderID string, r *domain.Return) *orderv1.Return {
 	return &orderv1.Return{
 		Id: r.ID, SellerOrderId: sellerOrderID, Status: ReturnStatus[r.Status], Reason: ReturnReason[r.Reason], Detail: r.Detail,
-		Lines: ReturnLines(r.Lines), ShopNote: r.ShopNote, RefundYen: r.Refund, RequestedAt: timestamppb.New(r.RequestedAt),
+		Lines: ReturnLines(r.Lines), ShopNote: r.ShopNote, RefundYen: r.Refund, RefundPoints: r.Points, RequestedAt: timestamppb.New(r.RequestedAt),
 	}
 }
 

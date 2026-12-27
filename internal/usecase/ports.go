@@ -12,6 +12,9 @@ import (
 // ErrReservationEnded は、引当が期限切れなどで終わっていたことを表す。
 var ErrReservationEnded = errors.New("引当が終わっています")
 
+// ErrDiscountUnavailable は、クーポンかポイントを使えなくなったことを表す。
+var ErrDiscountUnavailable = errors.New("クーポンかポイントを使えません")
+
 // Services は、注文のために呼ぶ他のサービス。実装は adapter/services にある。
 type Services interface {
 	// Offers は、いまの商品の情報を返す。登録のないSKUは結果に含めない。
@@ -24,6 +27,14 @@ type Services interface {
 	// ConfirmReservation は、引当の期限をなくす。終わっていれば ErrReservationEnded を返す。
 	ConfirmReservation(ctx context.Context, id string) error
 	ReleaseReservation(ctx context.Context, id string) error
+
+	// Quote は値引きを計算する。
+	Quote(ctx context.Context, r domain.DiscountRequest) (domain.Discount, error)
+	// HoldDiscount は、クーポンとポイントを押さえる。使えなければ ErrDiscountUnavailable を返す。
+	HoldDiscount(ctx context.Context, orderID string, r domain.DiscountRequest) (domain.Discount, error)
+	// ConfirmDiscount は、押さえた期限をなくす。終わっていれば ErrDiscountUnavailable を返す。
+	ConfirmDiscount(ctx context.Context, orderID string) error
+	ReleaseDiscount(ctx context.Context, orderID string) error
 
 	Authorize(ctx context.Context, o *domain.Order) (Payment, error)
 	SyncPayment(ctx context.Context, id string) (Payment, error)

@@ -2,6 +2,10 @@ package usecase
 
 import (
 	"context"
+	"errors"
+	"log/slog"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/tsutsumi389/nakamise-service-kit/authn"
 
@@ -12,15 +16,63 @@ import (
 type Cart struct {
 	Store    Store
 	Services Services
+	Log      *slog.Logger
 }
 
-// Get は、カートをいまの価格、送料、在庫で計算して返す。
-func (u Cart) Get(ctx context.Context) (*domain.Cart, error) {
+// ErrInvalidDiscount は、クーポンのコードかポイントの数の誤り。
+var ErrInvalidDiscount = errors.New("クーポンのコードは50文字まで、ポイントは0以上で入力してください")
+
+// discountInput は、お客さまが使いたいクーポンとポイント。
+type discountInput struct {
+	Coupon string
+	Points int64
+}
+
+func (d discountInput) validate() error {
+	if utf8.RuneCountInString(d.Coupon) > 50 || d.Points < 0 {
+		return ErrInvalidDiscount
+	}
+	return nil
+}
+
+// Get は、カートをいまの価格、送料、在庫と、使いたいクーポンとポイントで計算して返す。
+// ログインの前は、クーポンとポイントを使えない。
+func (u Cart) Get(ctx context.Context, coupon string, points int64) (*domain.Cart, error) {
 	buyer, err := buyerOf(ctx, authn.KindMember, authn.KindGuest)
 	if err != nil {
 		return nil, err
 	}
-	return u.of(ctx, buyer)
+	if authn.RequireKind(ctx, authn.KindMember) != nil {
+		return u.of(ctx, buyer)
+	}
+	d := discountInput{Coupon: strings.TrimSpace(coupon), Points: points}
+	if err := d.validate(); err != nil {
+		return nil, err
+	}
+	return u.priced(ctx, buyer, d)
+}
+
+// priced は、値引きを反映したカートを返す。
+func (u Cart) priced(ctx context.Context, buyer string, in discountInput) (*domain.Cart, error) {
+	c, err := u.of(ctx, buyer)
+	if err != nil {
+		return nil, err
+	}
+	r := c.DiscountRequest(buyer, in.Coupon, in.Points)
+	if len(r.Shops) == 0 {
+		return c, nil
+	}
+	d, err := u.Services.Quote(ctx, r)
+	if err != nil {
+		if in != (discountInput{}) {
+			return nil, err
+		}
+		// クーポンもポイントも使わないなら、promotion が止まっていても注文できるようにする。
+		u.Log.WarnContext(ctx, "ポイントを確かめられませんでした", "error", err)
+		return c, nil
+	}
+	c.Apply(d)
+	return c, nil
 }
 
 // Set はSKUの数量を決める。

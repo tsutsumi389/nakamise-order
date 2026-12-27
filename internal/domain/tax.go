@@ -11,13 +11,9 @@ type Tax struct {
 	Amount   int64       `json:"amount"`
 }
 
-// taxesOf は店舗別注文の消費税を計算する。端数は税率ごとに1回だけ切り捨てる。
-// 送料は標準税率に含める。
-func taxesOf(lines []Line, shippingFee int64) []Tax {
-	taxable := map[TaxCategory]int64{TaxStandard: shippingFee}
-	for _, l := range lines {
-		taxable[l.Tax] += l.Amount()
-	}
+// taxesOf は、税区分ごとの税込みの額から消費税を計算する。端数は税率ごとに1回だけ切り捨てる。
+// 額は、店舗が負担する値引きを引き、標準税率に送料を含めたもの。モールが負担する値引きとポイントは引かない。
+func taxesOf(taxable map[TaxCategory]int64) []Tax {
 	var res []Tax
 	for _, c := range []TaxCategory{TaxStandard, TaxReduced} {
 		if n := taxable[c]; n > 0 {

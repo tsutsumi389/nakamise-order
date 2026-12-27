@@ -60,10 +60,14 @@ type Shop struct {
 type Line struct {
 	Offer
 	Quantity int64
+	Discount int64 // 店舗が負担するクーポンの値引きのうち、この明細の分
 }
 
-// Amount は明細の金額。
+// Amount は、値引きの前の明細の金額。
 func (l Line) Amount() int64 { return l.UnitPrice * l.Quantity }
+
+// net は、n 個分の、店舗の値引きの後の金額。端数は、すべての数を足すと明細の金額に合うように切り捨てる。
+func (l Line) net(n int64) int64 { return (l.Amount() - l.Discount) * n / l.Quantity }
 
 // CartLine はカートの1明細。
 type CartLine struct {
@@ -78,12 +82,18 @@ type CartShop struct {
 	Lines       []CartLine
 	ItemsTotal  int64
 	ShippingFee int64
+	ShopDiscount
 }
 
-func (s CartShop) Total() int64 { return s.ItemsTotal + s.ShippingFee }
+// Total は店舗の売上。モールが負担する値引きとポイントは引かない。
+func (s CartShop) Total() int64 { return s.ItemsTotal + s.ShippingFee - s.Discount }
 
 // Cart は、いまの価格、送料、在庫で計算したカート。
-type Cart struct{ Shops []CartShop }
+type Cart struct {
+	Shops []CartShop
+	// Promotion は、クーポンとポイントの計算の結果。店舗ごとの値引きは Shops に入れる。
+	Promotion Promotion
+}
 
 // NewCart はカートを計算する。明細は items の順、店舗は最初に入れた商品の順に並べる。
 func NewCart(items []Item, offers map[string]Offer, shops map[string]Shop, stock map[string]int64) *Cart {
@@ -122,10 +132,10 @@ func NewCart(items []Item, offers map[string]Offer, shops map[string]Shop, stock
 	return c
 }
 
-// Total は支払額。
+// Total は、カードで支払う額。
 func (c *Cart) Total() (total int64) {
 	for _, s := range c.Shops {
-		total += s.Total()
+		total += s.Total() - s.Mall - s.Points
 	}
 	return total
 }
