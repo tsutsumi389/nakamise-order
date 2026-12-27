@@ -1,0 +1,145 @@
+package domain
+
+import (
+	"errors"
+	"time"
+)
+
+// PaymentWindow は、支払いを待つ長さ。在庫の引当の期限もこれに合わせる。
+const PaymentWindow = 15 * time.Minute
+
+var (
+	ErrOrderNotFound  = errors.New("注文が見つかりません")
+	ErrNotCancelable  = errors.New("この注文は取り消せません")
+	ErrReasonRequired = errors.New("取り消す理由を1から200文字で入力してください")
+)
+
+// Status は注文の状態。
+type Status string
+
+const (
+	AwaitingPayment Status = "awaiting_payment"
+	Confirmed       Status = "confirmed"
+	Failed          Status = "failed"
+)
+
+// FailureReason は、注文が成立しなかった理由。
+type FailureReason string
+
+const (
+	FailedDeclined       FailureReason = "payment_declined"
+	FailedAuthentication FailureReason = "authentication_failed"
+	FailedExpired        FailureReason = "expired"
+	FailedOutOfStock     FailureReason = "out_of_stock"
+)
+
+// SellerStatus は店舗別注文の状態。
+type SellerStatus string
+
+const (
+	SellerPending   SellerStatus = "pending"
+	SellerConfirmed SellerStatus = "confirmed"
+	SellerCanceled  SellerStatus = "canceled"
+)
+
+// CanceledBy は、取り消した人。
+type CanceledBy string
+
+const (
+	ByBuyer CanceledBy = "buyer"
+	ByShop  CanceledBy = "shop"
+	ByStaff CanceledBy = "staff"
+)
+
+// SellerOrder は、注文のうち1店舗の分。
+type SellerOrder struct {
+	ID, ShopID, ShopName string
+	Status               SellerStatus
+	Lines                []Line
+	ItemsTotal           int64
+	ShippingFee          int64
+	Total                int64
+	Taxes                []Tax
+	CanceledBy           CanceledBy
+	CancelReason         string
+	Refunded             int64
+}
+
+// Order は、1回の支払いでまとめて買う注文。
+type Order struct {
+	ID, Number, Buyer string
+	Key, RequestHash  string
+	Status            Status
+	FailureReason     FailureReason
+	SellerOrders      []SellerOrder
+	Total             int64
+	Address           Address
+	PlacedAt          time.Time
+
+	// 以下は支払いを進めるために使う。
+	Token, ReturnURL string // 支払いが終わったら Token は消す
+	ReservationID    string
+	ReservationRound int // 引き当て直した回数
+	PaymentID        string
+	ActionURL        string
+	ExpiresAt        time.Time
+	Attempts         int
+}
+
+// NewOrder は、確認済みのカートから支払い待ちの注文を作る。newID は呼ぶたびに新しいIDを返す。
+func NewOrder(newID func() string, number, buyer string, c *Cart, a Address, now time.Time) *Order {
+	o := &Order{ID: newID(), Number: number, Buyer: buyer, Status: AwaitingPayment, Address: a, PlacedAt: now, ExpiresAt: now.Add(PaymentWindow)}
+	for _, s := range c.Shops {
+		so := SellerOrder{ID: newID(), ShopID: s.ID, ShopName: s.Name, Status: SellerPending, ItemsTotal: s.ItemsTotal, ShippingFee: s.ShippingFee, Total: s.Total()}
+		for _, l := range s.Lines {
+			so.Lines = append(so.Lines, l.Line)
+		}
+		so.Taxes = taxesOf(so.Lines, so.ShippingFee)
+		o.SellerOrders = append(o.SellerOrders, so)
+		o.Total += so.Total
+	}
+	return o
+}
+
+// Expired は、支払いを待つ期限を過ぎたかを返す。
+func (o *Order) Expired(now time.Time) bool { return !now.Before(o.ExpiresAt) }
+
+// Confirm は、売上を確定した注文を成立させる。
+func (o *Order) Confirm() {
+	o.Status = Confirmed
+	for i := range o.SellerOrders {
+		o.SellerOrders[i].Status = SellerConfirmed
+	}
+	o.endPayment()
+}
+
+// Fail は、注文を不成立にする。引当と与信は、先に取り消しておく。
+func (o *Order) Fail(r FailureReason) {
+	o.Status, o.FailureReason = Failed, r
+	o.endPayment()
+}
+
+func (o *Order) endPayment() { o.Token, o.ActionURL = "", "" }
+
+// Cancel は、成立した注文のうち1店舗の分を取り消し、その店舗別注文を返す。
+// 取り消し済みなら changed は false。
+func (o *Order) Cancel(sellerOrderID string, by CanceledBy, reason string) (so *SellerOrder, changed bool, err error) {
+	if by != ByBuyer && !between(reason, 1, 200) {
+		return nil, false, ErrReasonRequired
+	}
+	for i := range o.SellerOrders {
+		if o.SellerOrders[i].ID != sellerOrderID {
+			continue
+		}
+		so = &o.SellerOrders[i]
+		switch so.Status {
+		case SellerCanceled:
+			return so, false, nil
+		case SellerConfirmed:
+			so.Status, so.CanceledBy, so.CancelReason = SellerCanceled, by, reason
+			return so, true, nil
+		}
+		return nil, false, ErrNotCancelable
+	}
+	return nil, false, ErrOrderNotFound
+}

@@ -1,0 +1,96 @@
+// Package usecase は、APIから呼ばれる操作と定期処理を1ファイルに1つずつ持つ。
+package usecase
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/tsutsumi389/nakamise-order/internal/domain"
+)
+
+// ErrReservationEnded は、引当が期限切れなどで終わっていたことを表す。
+var ErrReservationEnded = errors.New("引当が終わっています")
+
+// Services は、注文のために呼ぶ他のサービス。実装は adapter/services にある。
+type Services interface {
+	// Offers は、いまの商品の情報を返す。登録のないSKUは結果に含めない。
+	Offers(ctx context.Context, skuIDs []string) (map[string]domain.Offer, error)
+	Shops(ctx context.Context, shopIDs []string) (map[string]domain.Shop, error)
+	Availability(ctx context.Context, skuIDs []string) (map[string]int64, error)
+
+	// Reserve は、全店舗分の在庫をまとめて引き当てる。1つでも足りなければ ok は false。
+	Reserve(ctx context.Context, o *domain.Order, key string) (reservationID string, ok bool, err error)
+	// ConfirmReservation は、引当の期限をなくす。終わっていれば ErrReservationEnded を返す。
+	ConfirmReservation(ctx context.Context, id string) error
+	ReleaseReservation(ctx context.Context, id string) error
+
+	Authorize(ctx context.Context, o *domain.Order) (Payment, error)
+	SyncPayment(ctx context.Context, id string) (Payment, error)
+	CapturePayment(ctx context.Context, id string) (Payment, error)
+	CancelPayment(ctx context.Context, id string) (Payment, error)
+}
+
+// PaymentStatus は payment が返す決済の状態。
+type PaymentStatus int
+
+const (
+	PaymentUnknown PaymentStatus = iota // 結果がまだ分からない
+	PaymentRequiresAction
+	PaymentAuthorized
+	PaymentCaptured
+	PaymentCanceled
+	PaymentFailed
+)
+
+// Payment は決済の状態。
+type Payment struct {
+	ID        string
+	Status    PaymentStatus
+	ActionURL string
+	Reason    domain.FailureReason // 失敗したときだけ入る
+}
+
+// Store はカートと注文の保存先。実装は adapter/postgres にある。
+type Store interface {
+	InTx(ctx context.Context, fn func(Tx) error) error
+
+	ListCart(ctx context.Context, buyer string) ([]domain.Item, error)
+	// SetCart は数量を決める。0 なら外す。種類が上限を超えるときは domain.ErrCartFull を返す。
+	SetCart(ctx context.Context, buyer string, it domain.Item) error
+
+	// InsertOrder は、同じ鍵の注文がすでにあれば、保存せずにそれを返す。
+	InsertOrder(ctx context.Context, o *domain.Order, firstCheck time.Time) (existing *domain.Order, err error)
+	FindOrder(ctx context.Context, buyer, key string) (o *domain.Order, found bool, err error)
+	// GetOrder は、なければ domain.ErrOrderNotFound を返す。
+	GetOrder(ctx context.Context, id string) (*domain.Order, error)
+	ListOrders(ctx context.Context, buyer, before string, limit int32) ([]*domain.Order, error)
+	// GetShopOrder と ListShopOrders は、成立したことのある店舗別注文だけを、その店舗の分に絞って返す。
+	GetShopOrder(ctx context.Context, shopID, sellerOrderID string) (*domain.Order, error)
+	ListShopOrders(ctx context.Context, shopID string, status domain.SellerStatus, before string, limit int32) ([]*domain.Order, error)
+
+	// Claim は、支払い待ちの注文を until まで他の処理に渡さずに取る。取れなければ found は false。
+	Claim(ctx context.Context, id string, now, until time.Time) (o *domain.Order, found bool, err error)
+	// Unclaim は注文を手放し、次に確かめる時刻を決める。
+	Unclaim(ctx context.Context, id string, attempts int, next time.Time) error
+	// NextDue は、確かめる時刻が来た支払い待ちの注文を1件返す。
+	NextDue(ctx context.Context, now time.Time) (id string, found bool, err error)
+	// SaveProgress は、支払いの途中の状態を保存する。
+	SaveProgress(ctx context.Context, o *domain.Order) error
+}
+
+// Tx はトランザクションの中でできること。
+type Tx interface {
+	LockOrder(ctx context.Context, id string) (*domain.Order, error)
+	// LockOrderOf は、店舗別注文を含む注文を占有して返す。
+	LockOrderOf(ctx context.Context, sellerOrderID string) (*domain.Order, error)
+	SaveOrder(ctx context.Context, o *domain.Order) error
+	// RemoveFromCart は、注文した商品をカートから外す。
+	RemoveFromCart(ctx context.Context, o *domain.Order) error
+	PublishConfirmed(ctx context.Context, o *domain.Order) error
+	PublishCanceled(ctx context.Context, o *domain.Order, so *domain.SellerOrder) error
+	// AuditCancel は、店舗か運営が注文を取り消したことを記録する。
+	AuditCancel(ctx context.Context, so *domain.SellerOrder) error
+	// SetRefunded は、返金が済んだ額を店舗別注文に記録する。
+	SetRefunded(ctx context.Context, sellerOrderID string, amount int64) error
+}

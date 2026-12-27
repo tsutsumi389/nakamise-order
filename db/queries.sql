@@ -1,0 +1,86 @@
+-- お客さまが使う問い合わせは buyer で、店舗が使う問い合わせは shop_id で必ず絞る。
+
+-- name: ListCart :many
+SELECT sku_id, quantity FROM cart_items WHERE buyer = $1 ORDER BY added_at, sku_id;
+
+-- name: UpsertCartItem :exec
+INSERT INTO cart_items (buyer, sku_id, quantity) VALUES ($1, $2, $3)
+ON CONFLICT (buyer, sku_id) DO UPDATE SET quantity = EXCLUDED.quantity;
+
+-- name: DeleteCartItems :exec
+DELETE FROM cart_items WHERE buyer = sqlc.arg(buyer) AND sku_id = ANY(sqlc.arg(sku_ids)::uuid[]);
+
+-- name: CountCart :one
+SELECT count(*) FROM cart_items WHERE buyer = $1;
+
+-- name: InsertOrder :execrows
+INSERT INTO orders (id, number, buyer, idempotency_key, request_hash, status, total_yen, shipping_address, placed_at,
+                    payment_method_token, return_url, expires_at, next_check_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+ON CONFLICT (buyer, idempotency_key) DO NOTHING;
+
+-- name: InsertSellerOrder :exec
+INSERT INTO seller_orders (id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
+
+-- name: InsertOrderLine :exec
+INSERT INTO order_lines (seller_order_id, position, sku_id, product_id, product_name, sku_name, image_url, unit_price_yen, quantity, tax_category)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10);
+
+-- name: FindOrder :one
+SELECT * FROM orders WHERE buyer = $1 AND idempotency_key = $2;
+
+-- name: GetOrder :one
+SELECT * FROM orders WHERE id = $1;
+
+-- name: LockOrder :one
+SELECT * FROM orders WHERE id = $1 FOR UPDATE;
+
+-- name: LockOrderOf :one
+SELECT * FROM orders WHERE id = (SELECT s.order_id FROM seller_orders s WHERE s.id = $1) FOR UPDATE;
+
+-- name: ListOrders :many
+SELECT * FROM orders WHERE buyer = sqlc.arg(buyer) AND status <> 'failed' AND id < sqlc.arg(before)
+ORDER BY id DESC LIMIT sqlc.arg(max_rows);
+
+-- name: ListOrdersByID :many
+SELECT * FROM orders WHERE id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: ListSellerOrders :many
+SELECT * FROM seller_orders WHERE order_id = ANY(sqlc.arg(order_ids)::uuid[]) ORDER BY id;
+
+-- name: ListShopOrders :many
+SELECT * FROM seller_orders
+WHERE shop_id = sqlc.arg(shop_id) AND status <> 'pending' AND id < sqlc.arg(before)
+  AND (sqlc.arg(status)::text = '' OR status = sqlc.arg(status)::text)
+ORDER BY id DESC LIMIT sqlc.arg(max_rows);
+
+-- name: GetShopOrder :one
+SELECT * FROM seller_orders WHERE shop_id = $1 AND id = $2 AND status <> 'pending';
+
+-- name: ListLines :many
+SELECT * FROM order_lines WHERE seller_order_id = ANY(sqlc.arg(seller_order_ids)::uuid[]) ORDER BY seller_order_id, position;
+
+-- name: ClaimOrder :one
+UPDATE orders SET claimed_until = sqlc.arg(until)
+WHERE id = sqlc.arg(id) AND status = 'awaiting_payment' AND claimed_until <= sqlc.arg(now) RETURNING *;
+
+-- name: UnclaimOrder :exec
+UPDATE orders SET claimed_until = 'epoch', attempts = $2, next_check_at = $3 WHERE id = $1;
+
+-- name: NextDueOrder :one
+SELECT id FROM orders WHERE status = 'awaiting_payment' AND next_check_at <= sqlc.arg(now) AND claimed_until <= sqlc.arg(now)
+ORDER BY next_check_at LIMIT 1;
+
+-- name: SaveProgress :exec
+UPDATE orders SET reservation_id = $2, reservation_round = $3, payment_id = $4, action_url = $5, updated_at = now()
+WHERE id = $1 AND status = 'awaiting_payment';
+
+-- name: SaveOrder :exec
+UPDATE orders SET status = $2, failure_reason = $3, payment_method_token = $4, action_url = $5, updated_at = now() WHERE id = $1;
+
+-- name: SaveSellerOrder :exec
+UPDATE seller_orders SET status = $2, canceled_by = $3, cancel_reason = $4, updated_at = now() WHERE id = $1;
+
+-- name: SetRefunded :execrows
+UPDATE seller_orders SET refunded_yen = $2, updated_at = now() WHERE id = $1;

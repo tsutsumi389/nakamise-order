@@ -1,0 +1,474 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"github.com/jackc/pgx/v5"
+	orderv1 "github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/order/v1"
+	"github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/order/v1/orderv1connect"
+	paymentv1 "github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/payment/v1"
+	"github.com/tsutsumi389/nakamise-service-kit/app"
+	"github.com/tsutsumi389/nakamise-service-kit/authn"
+	"github.com/tsutsumi389/nakamise-service-kit/event"
+	"github.com/tsutsumi389/nakamise-service-kit/postgres"
+	"github.com/tsutsumi389/nakamise-service-kit/testkit"
+
+	"github.com/tsutsumi389/nakamise-order/db"
+	"github.com/tsutsumi389/nakamise-order/internal/domain"
+	"github.com/tsutsumi389/nakamise-order/internal/usecase"
+)
+
+type env struct {
+	t   *testing.T
+	app *app.App
+	url string
+	*fake
+	buyer orderv1connect.OrderServiceClient
+}
+
+func start(t *testing.T) *env {
+	e := &env{t: t, fake: newFake()}
+	e.app, e.url = testkit.Serve(t, db.Migrations(), func(a *app.App) error { return setup(a, e.fake, []string{"https://shop.example.com"}) })
+	e.buyer = e.as(authn.Principal{Subject: "buyer", Kind: authn.KindMember})
+	return e
+}
+
+func (e *env) as(p authn.Principal) orderv1connect.OrderServiceClient {
+	return orderv1connect.NewOrderServiceClient(http.DefaultClient, e.url, testkit.As(p))
+}
+
+func (e *env) shop(id string) orderv1connect.OrderServiceClient {
+	return e.as(authn.Principal{Subject: "seller-" + id, Kind: authn.KindSeller, ShopIDs: []string{id}})
+}
+
+func (e *env) exec(q string) {
+	e.t.Helper()
+	if _, err := e.app.DB.Exec(e.t.Context(), q); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *env) count(q string) (n int) {
+	e.t.Helper()
+	if err := e.app.DB.QueryRow(e.t.Context(), q).Scan(&n); err != nil {
+		e.t.Fatal(err)
+	}
+	return n
+}
+
+func (e *env) put(sku string, n int64) *orderv1.Cart {
+	e.t.Helper()
+	res, err := e.buyer.SetCartItem(e.t.Context(), connect.NewRequest(&orderv1.SetCartItemRequest{SkuId: sku, Quantity: n}))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return res.Msg.GetCart()
+}
+
+func request(key string, c *orderv1.Cart) *orderv1.PlaceOrderRequest {
+	r := &orderv1.PlaceOrderRequest{
+		ExpectedTotalYen: c.GetTotalYen(), PaymentMethodToken: "tok", ReturnUrl: "https://shop.example.com/orders/return", IdempotencyKey: key,
+		ShippingAddress: &orderv1.ShippingAddress{RecipientName: "見本花子", PostalCode: "1110032", Prefecture: "東京都", AddressLine1: "台東区浅草1-1", PhoneNumber: "0312345678"},
+	}
+	for _, s := range c.GetShops() {
+		for _, l := range s.GetLines() {
+			r.Lines = append(r.Lines, &orderv1.PlaceOrderLine{SkuId: l.GetSkuId(), Quantity: l.GetQuantity()})
+		}
+	}
+	return r
+}
+
+func (e *env) place(r *orderv1.PlaceOrderRequest) *orderv1.PlaceOrderResponse {
+	e.t.Helper()
+	res, err := e.buyer.PlaceOrder(e.t.Context(), connect.NewRequest(r))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return res.Msg
+}
+
+func (e *env) get(id string) *orderv1.Order {
+	e.t.Helper()
+	res, err := e.buyer.GetOrder(e.t.Context(), connect.NewRequest(&orderv1.GetOrderRequest{OrderId: id}))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return res.Msg.GetOrder()
+}
+
+func (e *env) resume(id string) *orderv1.Order {
+	e.t.Helper()
+	res, err := e.buyer.ResumeOrder(e.t.Context(), connect.NewRequest(&orderv1.ResumeOrderRequest{OrderId: id}))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return res.Msg.GetOrder()
+}
+
+func wantCode(t *testing.T, what string, err error, want connect.Code) {
+	t.Helper()
+	if err == nil || connect.CodeOf(err) != want {
+		t.Fatalf("%s: got %v, want %v", what, err, want)
+	}
+}
+
+func wantStatus(t *testing.T, o *orderv1.Order, want orderv1.OrderStatus, reason orderv1.OrderFailureReason) {
+	t.Helper()
+	if o.GetStatus() != want || o.GetFailureReason() != reason {
+		t.Fatalf("got %v %v, want %v %v", o.GetStatus(), o.GetFailureReason(), want, reason)
+	}
+}
+
+const (
+	awaiting  = orderv1.OrderStatus_ORDER_STATUS_AWAITING_PAYMENT
+	confirmed = orderv1.OrderStatus_ORDER_STATUS_CONFIRMED
+	failed    = orderv1.OrderStatus_ORDER_STATUS_FAILED
+
+	noReason   = orderv1.OrderFailureReason_ORDER_FAILURE_REASON_UNSPECIFIED
+	declined   = orderv1.OrderFailureReason_ORDER_FAILURE_REASON_PAYMENT_DECLINED
+	expired    = orderv1.OrderFailureReason_ORDER_FAILURE_REASON_EXPIRED
+	outOfStock = orderv1.OrderFailureReason_ORDER_FAILURE_REASON_OUT_OF_STOCK
+)
+
+func TestCart(t *testing.T) {
+	e := start(t)
+	ctx, x, y := t.Context(), e.sku("a", 1000, 5), e.sku("b", 1500, 5)
+	e.put(x, 1)
+	c := e.put(y, 2)
+	// a: 1000+600、b: 3000 で送料無料。
+	if c.GetTotalYen() != 4600 || !c.GetOrderable() || len(c.GetShops()) != 2 || c.GetShops()[0].GetShopName() != "店A" {
+		t.Fatalf("got %v", c)
+	}
+	if c = e.put(y, 9); c.GetOrderable() || c.GetShops()[1].GetLines()[0].GetAvailable() != 5 {
+		t.Fatalf("got %v", c)
+	}
+	if c = e.put(y, 0); len(c.GetShops()) != 1 {
+		t.Fatalf("got %v", c)
+	}
+	_, err := e.buyer.SetCartItem(ctx, connect.NewRequest(&orderv1.SetCartItemRequest{SkuId: x, Quantity: 100}))
+	wantCode(t, "多すぎる数量", err, connect.CodeInvalidArgument)
+	_, err = e.buyer.SetCartItem(ctx, connect.NewRequest(&orderv1.SetCartItemRequest{SkuId: "00000000-0000-0000-0000-000000000000", Quantity: 1}))
+	wantCode(t, "ない商品", err, connect.CodeFailedPrecondition)
+	_, err = e.shop("a").GetCart(ctx, connect.NewRequest(&orderv1.GetCartRequest{}))
+	wantCode(t, "店舗のカート", err, connect.CodePermissionDenied)
+	other, err := e.as(authn.Principal{Subject: "other", Kind: authn.KindMember}).GetCart(ctx, connect.NewRequest(&orderv1.GetCartRequest{}))
+	if err != nil || len(other.Msg.GetCart().GetShops()) != 0 {
+		t.Fatalf("他の人のカートが見えます: %v %v", other, err)
+	}
+}
+
+func TestOrderTwoShopsWithOnePayment(t *testing.T) {
+	e := start(t)
+	x, y := e.sku("a", 1000, 5), e.sku("b", 1500, 5)
+	e.put(x, 1)
+	r := request("k", e.put(y, 2))
+	var wg sync.WaitGroup
+	for range 5 { // 同時に押されても、注文も支払いも1つ
+		wg.Go(func() { _, _ = e.buyer.PlaceOrder(t.Context(), connect.NewRequest(r)) })
+	}
+	wg.Wait()
+	o := e.place(r).GetOrder()
+	testkit.Eventually(t, "成立", func() bool { return e.get(o.GetId()).GetStatus() == confirmed })
+	o = e.get(o.GetId())
+	if len(o.GetSellerOrders()) != 2 || o.GetTotalYen() != 4600 || o.GetSellerOrders()[0].GetTaxes()[0].GetTaxYen() != 145 {
+		t.Fatalf("got %v", o)
+	}
+	if n := e.count(`SELECT count(*) FROM orders`); n != 1 || len(e.payments) != 1 || e.available(x) != 4 || e.available(y) != 3 {
+		t.Fatalf("注文 %d 件、支払い %d 件", n, len(e.payments))
+	}
+	if n := e.count(`SELECT count(*) FROM cart_items`) + e.count(`SELECT count(*) FROM orders WHERE payment_method_token <> ''`); n != 0 {
+		t.Fatal("カートか支払いのトークンが残っています")
+	}
+	if n := e.count(`SELECT count(*) FROM kit.outbox WHERE subject LIKE '%OrderConfirmed'`); n != 1 {
+		t.Fatalf("成立の知らせが %d 件です", n)
+	}
+	if n := e.count(`SELECT count(*) FROM kit.outbox WHERE position('見本花子'::bytea in data) > 0`); n != 0 {
+		t.Fatal("イベントに氏名が入っています")
+	}
+	r.ShippingAddress.RecipientName = "別の人"
+	_, err := e.buyer.PlaceOrder(t.Context(), connect.NewRequest(r))
+	wantCode(t, "同じ鍵で別の内容", err, connect.CodeAlreadyExists)
+	list, err := e.buyer.ListOrders(t.Context(), connect.NewRequest(&orderv1.ListOrdersRequest{}))
+	if err != nil || len(list.Msg.GetOrders()) != 1 || len(list.Msg.GetOrders()[0].GetSellerOrders()) != 2 {
+		t.Fatalf("got %v %v", list, err)
+	}
+}
+
+func TestChangedCartIsNotOrdered(t *testing.T) {
+	e := start(t)
+	x := e.sku("a", 1000, 5)
+	r := request("k", e.put(x, 2))
+	e.with(func() { o := e.offers[x]; o.UnitPrice = 1100; e.offers[x] = o })
+	if got := e.place(r); got.GetOrder() != nil || got.GetChangedCart().GetTotalYen() != 2800 {
+		t.Fatalf("got %v", got)
+	}
+	r = request("k", e.put(x, 2))
+	r.Lines[0].Quantity = 1
+	if got := e.place(r); got.GetOrder() != nil {
+		t.Fatalf("確認した数量と違う注文が通りました: %v", got)
+	}
+	if n := e.count(`SELECT count(*) FROM orders`); n != 0 {
+		t.Fatal("注文が残っています")
+	}
+}
+
+// 確認した直後に売り切れたら、支払いを始めずにカートを返す。
+func TestSoldOutBeforePayment(t *testing.T) {
+	e := start(t)
+	x := e.sku("a", 1000, 1)
+	r := request("k", e.put(x, 1))
+	var wg sync.WaitGroup
+	results := make([]*orderv1.PlaceOrderResponse, 8)
+	for i := range results {
+		wg.Go(func() {
+			c := e.as(authn.Principal{Subject: fmt.Sprint("b", i), Kind: authn.KindMember})
+			if _, err := c.SetCartItem(t.Context(), connect.NewRequest(&orderv1.SetCartItemRequest{SkuId: x, Quantity: 1})); err != nil {
+				return // 先に売り切れた
+			}
+			if res, err := c.PlaceOrder(t.Context(), connect.NewRequest(r)); err == nil {
+				results[i] = res.Msg
+			}
+		})
+	}
+	wg.Wait()
+	ok := 0
+	for _, res := range results {
+		if res.GetOrder() != nil {
+			ok++
+		} else if res.GetChangedCart().GetOrderable() {
+			t.Fatalf("got %v", res)
+		}
+	}
+	if ok != 1 || e.available(x) != 0 || len(e.payments) != 1 {
+		t.Fatalf("成立 %d 件、在庫 %d、支払い %d 件", ok, e.available(x), len(e.payments))
+	}
+}
+
+func TestDeclinedReturnsStockAndKeepsCart(t *testing.T) {
+	e := start(t)
+	x := e.sku("a", 1000, 5)
+	e.onAuthorize = usecase.Payment{Status: usecase.PaymentFailed, Reason: domain.FailedDeclined}
+	r := request("k", e.put(x, 2))
+	o := e.place(r).GetOrder()
+	wantStatus(t, o, failed, declined)
+	if e.available(x) != 5 || e.count(`SELECT count(*) FROM cart_items`) != 1 {
+		t.Fatal("在庫かカートが元に戻っていません")
+	}
+	list, err := e.buyer.ListOrders(t.Context(), connect.NewRequest(&orderv1.ListOrdersRequest{}))
+	if err != nil || len(list.Msg.GetOrders()) != 0 {
+		t.Fatalf("成立しなかった注文が一覧に出ます: %v %v", list, err)
+	}
+	e.with(func() { e.onAuthorize = usecase.Payment{} })
+	r.IdempotencyKey = "k2"
+	wantStatus(t, e.place(r).GetOrder(), confirmed, noReason)
+}
+
+func (e *env) placeWithAuthentication(sku string) *orderv1.Order {
+	e.t.Helper()
+	e.with(func() {
+		e.onAuthorize = usecase.Payment{Status: usecase.PaymentRequiresAction, ActionURL: "https://bank.example.com/3ds"}
+	})
+	res := e.place(request("k", e.put(sku, 1)))
+	if res.GetActionUrl() != "https://bank.example.com/3ds" {
+		e.t.Fatalf("got %v", res)
+	}
+	wantStatus(e.t, res.GetOrder(), awaiting, noReason)
+	return res.GetOrder()
+}
+
+func TestAuthentication(t *testing.T) {
+	e := start(t)
+	x := e.sku("a", 1000, 5)
+	o := e.placeWithAuthentication(x)
+	if n := e.count(`SELECT count(*) FROM orders WHERE return_url = 'https://shop.example.com/orders/return?order=` + o.GetId() + `'`); n != 1 {
+		t.Fatal("戻り先に注文のIDがありません")
+	}
+	wantStatus(t, e.resume(o.GetId()), awaiting, noReason)
+	e.setPayment(o.GetId(), usecase.PaymentAuthorized, "")
+	wantStatus(t, e.resume(o.GetId()), confirmed, noReason)
+	wantStatus(t, e.resume(o.GetId()), confirmed, noReason)
+}
+
+// 認証の後に画面を閉じても、定期処理が注文を成立させる。
+func TestWorkerFinishesOrder(t *testing.T) {
+	e := start(t)
+	o := e.placeWithAuthentication(e.sku("a", 1000, 5))
+	e.setPayment(o.GetId(), usecase.PaymentAuthorized, "")
+	e.exec(`UPDATE orders SET next_check_at = now()`)
+	testkit.Eventually(t, "成立", func() bool { return e.get(o.GetId()).GetStatus() == confirmed })
+}
+
+func TestAbandonedAuthenticationExpires(t *testing.T) {
+	e := start(t)
+	x := e.sku("a", 1000, 5)
+	o := e.placeWithAuthentication(x)
+	e.exec(`UPDATE orders SET next_check_at = now(), expires_at = now()`)
+	testkit.Eventually(t, "期限切れ", func() bool { return e.get(o.GetId()).GetStatus() == failed })
+	wantStatus(t, e.get(o.GetId()), failed, expired)
+	if e.available(x) != 5 || e.payments[o.GetId()].Status != usecase.PaymentCanceled {
+		t.Fatal("在庫か与信が残っています")
+	}
+}
+
+func TestReservationExpiredDuringAuthentication(t *testing.T) {
+	e := start(t)
+	x := e.sku("a", 1000, 1)
+	o := e.placeWithAuthentication(x)
+	e.expireReservations()
+	e.setPayment(o.GetId(), usecase.PaymentAuthorized, "")
+	wantStatus(t, e.resume(o.GetId()), confirmed, noReason)
+	if e.available(x) != 0 {
+		t.Fatal("引き当て直していません")
+	}
+}
+
+// 引当が切れた間に売り切れたら、与信を取り消し、代金を受け取らない。
+func TestSoldOutDuringAuthentication(t *testing.T) {
+	e := start(t)
+	x := e.sku("a", 1000, 1)
+	o := e.placeWithAuthentication(x)
+	e.expireReservations()
+	e.with(func() { e.stock[x] = 0 })
+	e.setPayment(o.GetId(), usecase.PaymentAuthorized, "")
+	wantStatus(t, e.resume(o.GetId()), failed, outOfStock)
+	if e.payments[o.GetId()].Status != usecase.PaymentCanceled || e.available(x) != 0 {
+		t.Fatal("与信が残っているか、在庫が増えました")
+	}
+}
+
+// どの依頼の返答が失われても、やり直しで1回だけ成立する。
+func TestRecoversFromLostResponses(t *testing.T) {
+	for _, step := range []string{"reserve", "authorize", "confirm", "capture"} {
+		for _, kind := range []string{"down", "lost"} {
+			t.Run(step+"/"+kind, func(t *testing.T) {
+				e := start(t)
+				x := e.sku("a", 1000, 5)
+				broken := map[string]map[string]bool{"down": e.down, "lost": e.lost}[kind]
+				broken[step] = true
+				o := e.place(request("k", e.put(x, 1))).GetOrder()
+				wantStatus(t, o, awaiting, noReason)
+				e.with(func() { broken[step] = false })
+				e.exec(`UPDATE orders SET next_check_at = now()`)
+				testkit.Eventually(t, "成立", func() bool { return e.get(o.GetId()).GetStatus() == confirmed })
+				if e.available(x) != 4 || len(e.payments) != 1 {
+					t.Fatalf("在庫 %d、支払い %d 件", e.available(x), len(e.payments))
+				}
+			})
+		}
+	}
+}
+
+// 返答が失われたまま期限が過ぎたら、請求せずに終える。
+func TestLateRecoveryDoesNotCharge(t *testing.T) {
+	for name, late := range map[string]struct{ step, expires string }{
+		"与信の返答がない":  {"authorize", "0 minutes"},
+		"売上を確定できない": {"capture", "2 hours"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := start(t)
+			x := e.sku("a", 1000, 5)
+			e.down[late.step] = true
+			o := e.place(request("k", e.put(x, 1))).GetOrder()
+			e.with(func() { e.down[late.step] = false })
+			e.exec(`UPDATE orders SET next_check_at = now(), expires_at = now() - interval '` + late.expires + `'`)
+			testkit.Eventually(t, "終了", func() bool { return e.get(o.GetId()).GetStatus() == failed })
+			wantStatus(t, e.get(o.GetId()), failed, expired)
+			if e.available(x) != 5 || e.payments[o.GetId()].Status != usecase.PaymentCanceled {
+				t.Fatal("在庫か与信が残っています")
+			}
+		})
+	}
+}
+
+func TestCancelOneShop(t *testing.T) {
+	e := start(t)
+	ctx, x, y := t.Context(), e.sku("a", 1000, 5), e.sku("b", 1500, 5)
+	e.put(x, 1)
+	o := e.place(request("k", e.put(y, 1))).GetOrder()
+	a, b := o.GetSellerOrders()[0], o.GetSellerOrders()[1]
+	stranger := e.as(authn.Principal{Subject: "other", Kind: authn.KindMember})
+	_, err := stranger.CancelSellerOrder(ctx, connect.NewRequest(&orderv1.CancelSellerOrderRequest{SellerOrderId: a.GetId()}))
+	wantCode(t, "他の人の取消", err, connect.CodeNotFound)
+	for range 2 {
+		res, err := e.buyer.CancelSellerOrder(ctx, connect.NewRequest(&orderv1.CancelSellerOrderRequest{SellerOrderId: a.GetId()}))
+		if err != nil || res.Msg.GetOrder().GetSellerOrders()[0].GetStatus() != orderv1.SellerOrderStatus_SELLER_ORDER_STATUS_CANCELED ||
+			res.Msg.GetOrder().GetSellerOrders()[1].GetStatus() != orderv1.SellerOrderStatus_SELLER_ORDER_STATUS_CONFIRMED {
+			t.Fatalf("got %v %v", res, err)
+		}
+	}
+	cancel := func(shop, id, reason string) (*connect.Response[orderv1.CancelShopOrderResponse], error) {
+		return e.shop("b").CancelShopOrder(ctx, connect.NewRequest(&orderv1.CancelShopOrderRequest{ShopId: shop, SellerOrderId: id, Reason: reason}))
+	}
+	_, err = cancel("b", b.GetId(), " ")
+	wantCode(t, "理由のない取消", err, connect.CodeInvalidArgument)
+	_, err = cancel("b", a.GetId(), "欠品")
+	wantCode(t, "他の店舗の注文の取消", err, connect.CodeNotFound)
+	_, err = cancel("a", a.GetId(), "欠品")
+	wantCode(t, "他の店舗としての取消", err, connect.CodePermissionDenied)
+	if res, err := cancel("b", b.GetId(), "欠品"); err != nil || res.Msg.GetOrder().GetShippingAddress() != nil {
+		t.Fatalf("got %v %v", res, err)
+	}
+	if n := e.count(`SELECT count(*) FROM kit.outbox WHERE subject LIKE '%SellerOrderCanceled'`); n != 2 {
+		t.Fatalf("取消の知らせが %d 件です", n)
+	}
+	if n := e.count(`SELECT count(*) FROM kit.audit_log WHERE actor_id = 'seller-b'`); n != 1 {
+		t.Fatalf("操作の記録が %d 件です", n)
+	}
+
+	if err := postgres.InTx(ctx, e.app.DB, func(tx pgx.Tx) error {
+		return event.NewOutbox("payment").Add(ctx, tx, "a", time.Now(), &paymentv1.PaymentRefunded{SellerOrderId: a.GetId(), AmountYen: a.GetTotalYen()})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Eventually(t, "返金の記録", func() bool { return e.get(o.GetId()).GetSellerOrders()[0].GetRefundedYen() == 1600 })
+}
+
+func TestShopSeesOnlyItsOrders(t *testing.T) {
+	e := start(t)
+	ctx, x, y := t.Context(), e.sku("a", 1000, 5), e.sku("b", 1500, 5)
+	e.put(x, 1)
+	o := e.place(request("k", e.put(y, 1))).GetOrder()
+	e.with(func() { e.onAuthorize = usecase.Payment{Status: usecase.PaymentFailed, Reason: domain.FailedDeclined} })
+	e.place(request("k2", e.put(x, 1)))
+	res, err := e.shop("a").ListShopOrders(ctx, connect.NewRequest(&orderv1.ListShopOrdersRequest{ShopId: "a"}))
+	if err != nil || len(res.Msg.GetOrders()) != 1 { // 支払われなかった注文は見せない
+		t.Fatalf("got %v %v", res, err)
+	}
+	got := res.Msg.GetOrders()[0]
+	if got.GetOrderNumber() != o.GetNumber() || got.GetSellerOrder().GetShopId() != "a" || got.GetShippingAddress().GetRecipientName() != "見本花子" || strings.Contains(got.String(), y) {
+		t.Fatalf("got %v", got)
+	}
+	res, err = e.shop("a").ListShopOrders(ctx, connect.NewRequest(&orderv1.ListShopOrdersRequest{ShopId: "a", Status: orderv1.SellerOrderStatus_SELLER_ORDER_STATUS_CANCELED}))
+	if err != nil || len(res.Msg.GetOrders()) != 0 {
+		t.Fatalf("got %v %v", res, err)
+	}
+	_, err = e.shop("a").ListShopOrders(ctx, connect.NewRequest(&orderv1.ListShopOrdersRequest{ShopId: "b"}))
+	wantCode(t, "他の店舗の一覧", err, connect.CodePermissionDenied)
+	_, err = e.shop("a").GetShopOrder(ctx, connect.NewRequest(&orderv1.GetShopOrderRequest{ShopId: "a", SellerOrderId: o.GetSellerOrders()[1].GetId()}))
+	wantCode(t, "他の店舗の注文", err, connect.CodeNotFound)
+	_, err = e.as(authn.Principal{Subject: "other", Kind: authn.KindMember}).GetOrder(ctx, connect.NewRequest(&orderv1.GetOrderRequest{OrderId: o.GetId()}))
+	wantCode(t, "他の人の注文", err, connect.CodeNotFound)
+}
+
+func TestInvalidRequests(t *testing.T) {
+	e := start(t)
+	c := e.put(e.sku("a", 1000, 5), 1)
+	for name, change := range map[string]func(*orderv1.PlaceOrderRequest){
+		"知らない戻り先":  func(r *orderv1.PlaceOrderRequest) { r.ReturnUrl = "https://evil.example.com/" },
+		"紛らわしい戻り先": func(r *orderv1.PlaceOrderRequest) { r.ReturnUrl = "https://shop.example.com@evil.example.com/" },
+		"届け先なし":    func(r *orderv1.PlaceOrderRequest) { r.ShippingAddress = nil },
+		"鍵なし":      func(r *orderv1.PlaceOrderRequest) { r.IdempotencyKey = "" },
+		"トークンなし":   func(r *orderv1.PlaceOrderRequest) { r.PaymentMethodToken = "" },
+	} {
+		r := request("k", c)
+		change(r)
+		_, err := e.buyer.PlaceOrder(t.Context(), connect.NewRequest(r))
+		wantCode(t, name, err, connect.CodeInvalidArgument)
+	}
+}

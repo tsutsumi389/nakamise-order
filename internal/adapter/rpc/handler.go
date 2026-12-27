@@ -1,0 +1,213 @@
+// Package rpc は、APIの要求と返答を業務の言葉に置き換える。
+package rpc
+
+import (
+	"context"
+	"errors"
+	"uuid"
+
+	"connectrpc.com/connect"
+	orderv1 "github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/order/v1"
+
+	"github.com/tsutsumi389/nakamise-order/internal/adapter/convert"
+	"github.com/tsutsumi389/nakamise-order/internal/domain"
+	"github.com/tsutsumi389/nakamise-order/internal/usecase"
+)
+
+const maxPageSize = 100
+
+// Handler は OrderService の実装。
+type Handler struct {
+	Cart   usecase.Cart
+	Place  usecase.Place
+	Read   usecase.Read
+	Cancel usecase.Cancel
+}
+
+func (h *Handler) GetCart(ctx context.Context, _ *connect.Request[orderv1.GetCartRequest]) (*connect.Response[orderv1.GetCartResponse], error) {
+	c, err := h.Cart.Get(ctx)
+	if err != nil {
+		return nil, toError(err)
+	}
+	return connect.NewResponse(&orderv1.GetCartResponse{Cart: convert.Cart(c)}), nil
+}
+
+func (h *Handler) SetCartItem(ctx context.Context, req *connect.Request[orderv1.SetCartItemRequest]) (*connect.Response[orderv1.SetCartItemResponse], error) {
+	if err := requireID(req.Msg.GetSkuId()); err != nil {
+		return nil, err
+	}
+	c, err := h.Cart.Set(ctx, domain.Item{SKUID: req.Msg.GetSkuId(), Quantity: req.Msg.GetQuantity()})
+	if err != nil {
+		return nil, toError(err)
+	}
+	return connect.NewResponse(&orderv1.SetCartItemResponse{Cart: convert.Cart(c)}), nil
+}
+
+func (h *Handler) PlaceOrder(ctx context.Context, req *connect.Request[orderv1.PlaceOrderRequest]) (*connect.Response[orderv1.PlaceOrderResponse], error) {
+	m, a := req.Msg, req.Msg.GetShippingAddress()
+	in := usecase.PlaceInput{
+		Total: m.GetExpectedTotalYen(), Token: m.GetPaymentMethodToken(), ReturnURL: m.GetReturnUrl(), Key: m.GetIdempotencyKey(),
+		Address: domain.Address{
+			Recipient: a.GetRecipientName(), PostalCode: a.GetPostalCode(), Prefecture: a.GetPrefecture(),
+			Line1: a.GetAddressLine1(), Line2: a.GetAddressLine2(), Phone: a.GetPhoneNumber(),
+		},
+	}
+	for _, l := range m.GetLines() {
+		in.Items = append(in.Items, domain.Item{SKUID: l.GetSkuId(), Quantity: l.GetQuantity()})
+	}
+	o, changed, err := h.Place.Do(ctx, in)
+	if err != nil {
+		return nil, toError(err)
+	}
+	if o == nil {
+		return connect.NewResponse(&orderv1.PlaceOrderResponse{ChangedCart: convert.Cart(changed)}), nil
+	}
+	return connect.NewResponse(&orderv1.PlaceOrderResponse{Order: convert.Order(o), ActionUrl: o.ActionURL}), nil
+}
+
+func (h *Handler) ResumeOrder(ctx context.Context, req *connect.Request[orderv1.ResumeOrderRequest]) (*connect.Response[orderv1.ResumeOrderResponse], error) {
+	if err := requireID(req.Msg.GetOrderId()); err != nil {
+		return nil, err
+	}
+	o, err := h.Read.Resume(ctx, req.Msg.GetOrderId())
+	if err != nil {
+		return nil, toError(err)
+	}
+	return connect.NewResponse(&orderv1.ResumeOrderResponse{Order: convert.Order(o), ActionUrl: o.ActionURL}), nil
+}
+
+func (h *Handler) GetOrder(ctx context.Context, req *connect.Request[orderv1.GetOrderRequest]) (*connect.Response[orderv1.GetOrderResponse], error) {
+	if err := requireID(req.Msg.GetOrderId()); err != nil {
+		return nil, err
+	}
+	o, err := h.Read.Order(ctx, req.Msg.GetOrderId())
+	if err != nil {
+		return nil, toError(err)
+	}
+	return connect.NewResponse(&orderv1.GetOrderResponse{Order: convert.Order(o)}), nil
+}
+
+func (h *Handler) ListOrders(ctx context.Context, req *connect.Request[orderv1.ListOrdersRequest]) (*connect.Response[orderv1.ListOrdersResponse], error) {
+	before, size, err := page(req.Msg.GetPageToken(), req.Msg.GetPageSize(), 20)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := h.Read.Orders(ctx, before, size+1)
+	if err != nil {
+		return nil, toError(err)
+	}
+	res := &orderv1.ListOrdersResponse{}
+	if len(rows) > int(size) {
+		rows = rows[:size]
+		res.NextPageToken = rows[size-1].ID
+	}
+	for _, o := range rows {
+		res.Orders = append(res.Orders, convert.Order(o))
+	}
+	return connect.NewResponse(res), nil
+}
+
+func (h *Handler) CancelSellerOrder(ctx context.Context, req *connect.Request[orderv1.CancelSellerOrderRequest]) (*connect.Response[orderv1.CancelSellerOrderResponse], error) {
+	if err := requireID(req.Msg.GetSellerOrderId()); err != nil {
+		return nil, err
+	}
+	o, err := h.Cancel.ByBuyer(ctx, req.Msg.GetSellerOrderId())
+	if err != nil {
+		return nil, toError(err)
+	}
+	return connect.NewResponse(&orderv1.CancelSellerOrderResponse{Order: convert.Order(o)}), nil
+}
+
+func (h *Handler) GetShopOrder(ctx context.Context, req *connect.Request[orderv1.GetShopOrderRequest]) (*connect.Response[orderv1.GetShopOrderResponse], error) {
+	if err := requireID(req.Msg.GetSellerOrderId()); err != nil {
+		return nil, err
+	}
+	o, err := h.Read.ShopOrder(ctx, req.Msg.GetShopId(), req.Msg.GetSellerOrderId())
+	if err != nil {
+		return nil, toError(err)
+	}
+	return connect.NewResponse(&orderv1.GetShopOrderResponse{Order: convert.ShopOrder(o, o.SellerOrders[0])}), nil
+}
+
+func (h *Handler) ListShopOrders(ctx context.Context, req *connect.Request[orderv1.ListShopOrdersRequest]) (*connect.Response[orderv1.ListShopOrdersResponse], error) {
+	before, size, err := page(req.Msg.GetPageToken(), req.Msg.GetPageSize(), 50)
+	if err != nil {
+		return nil, err
+	}
+	var status domain.SellerStatus
+	for k, v := range convert.SellerStatus {
+		if v == req.Msg.GetStatus() {
+			status = k
+		}
+	}
+	rows, err := h.Read.ShopOrders(ctx, req.Msg.GetShopId(), status, before, size+1)
+	if err != nil {
+		return nil, toError(err)
+	}
+	res := &orderv1.ListShopOrdersResponse{}
+	if len(rows) > int(size) {
+		rows = rows[:size]
+		res.NextPageToken = rows[size-1].SellerOrders[0].ID
+	}
+	for _, o := range rows {
+		res.Orders = append(res.Orders, convert.ShopOrder(o, o.SellerOrders[0]))
+	}
+	return connect.NewResponse(res), nil
+}
+
+func (h *Handler) CancelShopOrder(ctx context.Context, req *connect.Request[orderv1.CancelShopOrderRequest]) (*connect.Response[orderv1.CancelShopOrderResponse], error) {
+	m := req.Msg
+	if err := requireID(m.GetSellerOrderId()); err != nil {
+		return nil, err
+	}
+	o, err := h.Cancel.ByShop(ctx, m.GetShopId(), m.GetSellerOrderId(), m.GetReason())
+	if err != nil {
+		return nil, toError(err)
+	}
+	for _, so := range o.SellerOrders {
+		if so.ID == m.GetSellerOrderId() {
+			return connect.NewResponse(&orderv1.CancelShopOrderResponse{Order: convert.ShopOrder(o, so)}), nil
+		}
+	}
+	return nil, toError(domain.ErrOrderNotFound)
+}
+
+func requireID(id string) error {
+	// DBが返す形と比べられるよう、小文字とハイフンの形だけを受ける。
+	if u, err := uuid.Parse(id); err != nil || u.String() != id {
+		return connect.NewError(connect.CodeInvalidArgument, errors.New("IDの形式が正しくありません"))
+	}
+	return nil
+}
+
+func page(token string, size, fallback int32) (string, int32, error) {
+	if token == "" {
+		token = uuid.Max().String()
+	} else if err := requireID(token); err != nil {
+		return "", 0, err
+	}
+	if size <= 0 {
+		size = fallback
+	}
+	return token, min(size, maxPageSize), nil
+}
+
+// toError は業務のエラーをAPIのエラーに変える。それ以外はそのまま返し、server が中身を隠す。
+func toError(err error) error {
+	for code, targets := range map[connect.Code][]error{
+		connect.CodeInvalidArgument: {
+			domain.ErrInvalidQuantity, domain.ErrInvalidAddress, domain.ErrReasonRequired,
+			usecase.ErrInvalidKey, usecase.ErrInvalidToken, usecase.ErrInvalidReturnURL,
+		},
+		connect.CodeFailedPrecondition: {domain.ErrCartFull, domain.ErrNotPurchasable, domain.ErrNotCancelable},
+		connect.CodeAlreadyExists:      {usecase.ErrKeyReused},
+		connect.CodeNotFound:           {domain.ErrOrderNotFound},
+	} {
+		for _, target := range targets {
+			if errors.Is(err, target) {
+				return connect.NewError(code, target)
+			}
+		}
+	}
+	return err
+}
