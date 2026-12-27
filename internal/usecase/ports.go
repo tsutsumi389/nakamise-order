@@ -29,6 +29,9 @@ type Services interface {
 	SyncPayment(ctx context.Context, id string) (Payment, error)
 	CapturePayment(ctx context.Context, id string) (Payment, error)
 	CancelPayment(ctx context.Context, id string) (Payment, error)
+
+	// StopShipment は、店舗別注文の発送を止める。止められなければ domain.ErrPreparing か domain.ErrShipped を返す。
+	StopShipment(ctx context.Context, orderID, shopID string, c CancelInput) error
 }
 
 // PaymentStatus は payment が返す決済の状態。
@@ -64,10 +67,14 @@ type Store interface {
 	FindOrder(ctx context.Context, buyer, key string) (o *domain.Order, found bool, err error)
 	// GetOrder は、なければ domain.ErrOrderNotFound を返す。
 	GetOrder(ctx context.Context, id string) (*domain.Order, error)
+	// GetOrderOf は、店舗別注文を含む注文を返す。
+	GetOrderOf(ctx context.Context, sellerOrderID string) (*domain.Order, error)
 	ListOrders(ctx context.Context, buyer, before string, limit int32) ([]*domain.Order, error)
 	// GetShopOrder と ListShopOrders は、成立したことのある店舗別注文だけを、その店舗の分に絞って返す。
 	GetShopOrder(ctx context.Context, shopID, sellerOrderID string) (*domain.Order, error)
 	ListShopOrders(ctx context.Context, shopID string, status domain.SellerStatus, before string, limit int32) ([]*domain.Order, error)
+	// ListShopReturns は、その店舗の返品を、それを含む店舗別注文と一緒に返す。
+	ListShopReturns(ctx context.Context, shopID string, status domain.ReturnStatus, before string, limit int32) ([]ShopReturn, error)
 
 	// Claim は、支払い待ちの注文を until まで他の処理に渡さずに取る。取れなければ found は false。
 	Claim(ctx context.Context, id string, now, until time.Time) (o *domain.Order, found bool, err error)
@@ -90,7 +97,22 @@ type Tx interface {
 	PublishConfirmed(ctx context.Context, o *domain.Order) error
 	PublishCanceled(ctx context.Context, o *domain.Order, so *domain.SellerOrder) error
 	// AuditCancel は、店舗か運営が注文を取り消したことを記録する。
-	AuditCancel(ctx context.Context, so *domain.SellerOrder) error
-	// SetRefunded は、返金が済んだ額を店舗別注文に記録する。
-	SetRefunded(ctx context.Context, sellerOrderID string, amount int64) error
+	AuditCancel(ctx context.Context, so *domain.SellerOrder, requestedBy string) error
+	// AddRefunded は、返金が済んだ額を店舗別注文に加える。
+	AddRefunded(ctx context.Context, sellerOrderID string, amount int64) error
+
+	// FindReturn は、返品のある店舗別注文のIDを返す。なければ domain.ErrReturnNotFound を返す。
+	FindReturn(ctx context.Context, id string) (sellerOrderID string, err error)
+	InsertReturn(ctx context.Context, so *domain.SellerOrder, r *domain.Return) error
+	SaveReturn(ctx context.Context, r *domain.Return) error
+	// PublishReturn は、返品がいまの状態になったことを知らせる。
+	PublishReturn(ctx context.Context, o *domain.Order, so *domain.SellerOrder, r *domain.Return) error
+	// AuditReturn は、店舗の返事を記録する。
+	AuditReturn(ctx context.Context, so *domain.SellerOrder, r *domain.Return) error
+}
+
+// ShopReturn は、返品と、それを含む店舗別注文だけを持つ注文。
+type ShopReturn struct {
+	Order  *domain.Order
+	Return *domain.Return
 }

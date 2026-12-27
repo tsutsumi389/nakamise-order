@@ -8,6 +8,17 @@
 - お客さまが確認した中身や支払額と違うときは、注文せずに計算し直したカートを返します。
 - 消費税の端数は、店舗別注文と税率の組ごとに1回だけ切り捨てます。
 - 取消は店舗別注文ごとです。引当の戻しは inventory、返金は payment が、`SellerOrderCanceled` を受けて行います。
+- 取り消せるのは発送の前だけです。取り消す前に fulfillment に発送を止めてもらい、止まった分だけを取り消します。
+- 発送の様子は、fulfillment のイベントを受けて写します。
+
+## 返品
+
+1. 発送の後、配達から14日までに、お客さまが商品と理由を選んで申し込む。
+2. 店舗が認めるか断る。認めると `ReturnApproved` を出し、fulfillment が検品を待つ。
+3. 店舗が、戻った商品を確かめて結果を登録する。`ReturnInspected` を受けて、返金の額を決める。
+4. `ReturnCompleted` を出し、payment が返金する。
+
+返金の額は、受け入れた商品の代金です。送料は、店舗の責任で、その店舗の商品をすべて返したときだけ返します。
 
 ## 注文の進み方
 
@@ -34,7 +45,7 @@ make generate  # db/ を変えたあと
 
 | 名前 | 内容 |
 | --- | --- |
-| `API_URL` | 他のサービスのAPIの入口 |
+| `API_URL` | 他のサービスのAPIの入口。catalog、seller、inventory、payment、fulfillment を呼ぶ |
 | `SERVICE_TOKEN_URL` | このサービスのトークンの取得先 |
 | `RETURN_ORIGINS` | 本人認証の後に戻してよい画面。コンマで区切る。例: `https://shop.example.com` |
 

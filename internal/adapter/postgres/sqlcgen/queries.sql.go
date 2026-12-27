@@ -8,7 +8,26 @@ package sqlcgen
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const addRefunded = `-- name: AddRefunded :execrows
+UPDATE seller_orders SET refunded_yen = refunded_yen + $1, updated_at = now() WHERE id = $2
+`
+
+type AddRefundedParams struct {
+	Amount int64
+	ID     string
+}
+
+func (q *Queries) AddRefunded(ctx context.Context, arg AddRefundedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, addRefunded, arg.Amount, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
 
 const claimOrder = `-- name: ClaimOrder :one
 UPDATE orders SET claimed_until = $1
@@ -113,6 +132,17 @@ func (q *Queries) FindOrder(ctx context.Context, arg FindOrderParams) (Order, er
 	return i, err
 }
 
+const findReturn = `-- name: FindReturn :one
+SELECT seller_order_id FROM returns WHERE id = $1
+`
+
+func (q *Queries) FindReturn(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, findReturn, id)
+	var seller_order_id string
+	err := row.Scan(&seller_order_id)
+	return seller_order_id, err
+}
+
 const getOrder = `-- name: GetOrder :one
 SELECT id, number, buyer, idempotency_key, request_hash, status, failure_reason, total_yen, shipping_address, placed_at, payment_method_token, return_url, reservation_id, reservation_round, payment_id, action_url, expires_at, claimed_until, next_check_at, attempts, updated_at FROM orders WHERE id = $1
 `
@@ -146,8 +176,41 @@ func (q *Queries) GetOrder(ctx context.Context, id string) (Order, error) {
 	return i, err
 }
 
+const getOrderOf = `-- name: GetOrderOf :one
+SELECT id, number, buyer, idempotency_key, request_hash, status, failure_reason, total_yen, shipping_address, placed_at, payment_method_token, return_url, reservation_id, reservation_round, payment_id, action_url, expires_at, claimed_until, next_check_at, attempts, updated_at FROM orders WHERE id = (SELECT s.order_id FROM seller_orders s WHERE s.id = $1)
+`
+
+func (q *Queries) GetOrderOf(ctx context.Context, id string) (Order, error) {
+	row := q.db.QueryRow(ctx, getOrderOf, id)
+	var i Order
+	err := row.Scan(
+		&i.ID,
+		&i.Number,
+		&i.Buyer,
+		&i.IdempotencyKey,
+		&i.RequestHash,
+		&i.Status,
+		&i.FailureReason,
+		&i.TotalYen,
+		&i.ShippingAddress,
+		&i.PlacedAt,
+		&i.PaymentMethodToken,
+		&i.ReturnUrl,
+		&i.ReservationID,
+		&i.ReservationRound,
+		&i.PaymentID,
+		&i.ActionUrl,
+		&i.ExpiresAt,
+		&i.ClaimedUntil,
+		&i.NextCheckAt,
+		&i.Attempts,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getShopOrder = `-- name: GetShopOrder :one
-SELECT id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes, canceled_by, cancel_reason, refunded_yen, updated_at FROM seller_orders WHERE shop_id = $1 AND id = $2 AND status <> 'pending'
+SELECT id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes, canceled_by, cancel_reason, refunded_yen, updated_at, carrier_name, tracking_number, tracking_url, tracked_at, shipped_at, delivered_at FROM seller_orders WHERE shop_id = $1 AND id = $2 AND status <> 'pending'
 `
 
 type GetShopOrderParams struct {
@@ -172,6 +235,12 @@ func (q *Queries) GetShopOrder(ctx context.Context, arg GetShopOrderParams) (Sel
 		&i.CancelReason,
 		&i.RefundedYen,
 		&i.UpdatedAt,
+		&i.CarrierName,
+		&i.TrackingNumber,
+		&i.TrackingUrl,
+		&i.TrackedAt,
+		&i.ShippedAt,
+		&i.DeliveredAt,
 	)
 	return i, err
 }
@@ -251,6 +320,38 @@ func (q *Queries) InsertOrderLine(ctx context.Context, arg InsertOrderLineParams
 		arg.UnitPriceYen,
 		arg.Quantity,
 		arg.TaxCategory,
+	)
+	return err
+}
+
+const insertReturn = `-- name: InsertReturn :exec
+INSERT INTO returns (id, seller_order_id, shop_id, idempotency_key, status, reason, detail, lines, requested_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+`
+
+type InsertReturnParams struct {
+	ID             string
+	SellerOrderID  string
+	ShopID         string
+	IdempotencyKey string
+	Status         string
+	Reason         string
+	Detail         string
+	Lines          []byte
+	RequestedAt    time.Time
+}
+
+func (q *Queries) InsertReturn(ctx context.Context, arg InsertReturnParams) error {
+	_, err := q.db.Exec(ctx, insertReturn,
+		arg.ID,
+		arg.SellerOrderID,
+		arg.ShopID,
+		arg.IdempotencyKey,
+		arg.Status,
+		arg.Reason,
+		arg.Detail,
+		arg.Lines,
+		arg.RequestedAt,
 	)
 	return err
 }
@@ -452,8 +553,45 @@ func (q *Queries) ListOrdersByID(ctx context.Context, ids []string) ([]Order, er
 	return items, nil
 }
 
+const listReturns = `-- name: ListReturns :many
+SELECT id, seller_order_id, shop_id, idempotency_key, status, reason, detail, lines, shop_note, refund_yen, requested_at, updated_at FROM returns WHERE seller_order_id = ANY($1::uuid[]) ORDER BY id DESC
+`
+
+func (q *Queries) ListReturns(ctx context.Context, sellerOrderIds []string) ([]Return, error) {
+	rows, err := q.db.Query(ctx, listReturns, sellerOrderIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Return
+	for rows.Next() {
+		var i Return
+		if err := rows.Scan(
+			&i.ID,
+			&i.SellerOrderID,
+			&i.ShopID,
+			&i.IdempotencyKey,
+			&i.Status,
+			&i.Reason,
+			&i.Detail,
+			&i.Lines,
+			&i.ShopNote,
+			&i.RefundYen,
+			&i.RequestedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSellerOrders = `-- name: ListSellerOrders :many
-SELECT id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes, canceled_by, cancel_reason, refunded_yen, updated_at FROM seller_orders WHERE order_id = ANY($1::uuid[]) ORDER BY id
+SELECT id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes, canceled_by, cancel_reason, refunded_yen, updated_at, carrier_name, tracking_number, tracking_url, tracked_at, shipped_at, delivered_at FROM seller_orders WHERE order_id = ANY($1::uuid[]) ORDER BY id
 `
 
 func (q *Queries) ListSellerOrders(ctx context.Context, orderIds []string) ([]SellerOrder, error) {
@@ -479,6 +617,56 @@ func (q *Queries) ListSellerOrders(ctx context.Context, orderIds []string) ([]Se
 			&i.CancelReason,
 			&i.RefundedYen,
 			&i.UpdatedAt,
+			&i.CarrierName,
+			&i.TrackingNumber,
+			&i.TrackingUrl,
+			&i.TrackedAt,
+			&i.ShippedAt,
+			&i.DeliveredAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSellerOrdersByID = `-- name: ListSellerOrdersByID :many
+SELECT id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes, canceled_by, cancel_reason, refunded_yen, updated_at, carrier_name, tracking_number, tracking_url, tracked_at, shipped_at, delivered_at FROM seller_orders WHERE id = ANY($1::uuid[])
+`
+
+func (q *Queries) ListSellerOrdersByID(ctx context.Context, ids []string) ([]SellerOrder, error) {
+	rows, err := q.db.Query(ctx, listSellerOrdersByID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SellerOrder
+	for rows.Next() {
+		var i SellerOrder
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrderID,
+			&i.ShopID,
+			&i.ShopName,
+			&i.Status,
+			&i.ItemsTotalYen,
+			&i.ShippingFeeYen,
+			&i.TotalYen,
+			&i.Taxes,
+			&i.CanceledBy,
+			&i.CancelReason,
+			&i.RefundedYen,
+			&i.UpdatedAt,
+			&i.CarrierName,
+			&i.TrackingNumber,
+			&i.TrackingUrl,
+			&i.TrackedAt,
+			&i.ShippedAt,
+			&i.DeliveredAt,
 		); err != nil {
 			return nil, err
 		}
@@ -491,7 +679,7 @@ func (q *Queries) ListSellerOrders(ctx context.Context, orderIds []string) ([]Se
 }
 
 const listShopOrders = `-- name: ListShopOrders :many
-SELECT id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes, canceled_by, cancel_reason, refunded_yen, updated_at FROM seller_orders
+SELECT id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes, canceled_by, cancel_reason, refunded_yen, updated_at, carrier_name, tracking_number, tracking_url, tracked_at, shipped_at, delivered_at FROM seller_orders
 WHERE shop_id = $1 AND status <> 'pending' AND id < $2
   AND ($3::text = '' OR status = $3::text)
 ORDER BY id DESC LIMIT $4
@@ -532,7 +720,56 @@ func (q *Queries) ListShopOrders(ctx context.Context, arg ListShopOrdersParams) 
 			&i.CancelReason,
 			&i.RefundedYen,
 			&i.UpdatedAt,
+			&i.CarrierName,
+			&i.TrackingNumber,
+			&i.TrackingUrl,
+			&i.TrackedAt,
+			&i.ShippedAt,
+			&i.DeliveredAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listShopReturns = `-- name: ListShopReturns :many
+SELECT id, seller_order_id FROM returns
+WHERE shop_id = $1 AND id < $2 AND ($3::text = '' OR status = $3::text)
+ORDER BY id DESC LIMIT $4
+`
+
+type ListShopReturnsParams struct {
+	ShopID  string
+	Before  string
+	Status  string
+	MaxRows int32
+}
+
+type ListShopReturnsRow struct {
+	ID            string
+	SellerOrderID string
+}
+
+func (q *Queries) ListShopReturns(ctx context.Context, arg ListShopReturnsParams) ([]ListShopReturnsRow, error) {
+	rows, err := q.db.Query(ctx, listShopReturns,
+		arg.ShopID,
+		arg.Before,
+		arg.Status,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListShopReturnsRow
+	for rows.Next() {
+		var i ListShopReturnsRow
+		if err := rows.Scan(&i.ID, &i.SellerOrderID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -668,15 +905,45 @@ func (q *Queries) SaveProgress(ctx context.Context, arg SaveProgressParams) erro
 	return err
 }
 
+const saveReturn = `-- name: SaveReturn :exec
+UPDATE returns SET status = $2, lines = $3, shop_note = $4, refund_yen = $5, updated_at = now() WHERE id = $1
+`
+
+type SaveReturnParams struct {
+	ID        string
+	Status    string
+	Lines     []byte
+	ShopNote  string
+	RefundYen int64
+}
+
+func (q *Queries) SaveReturn(ctx context.Context, arg SaveReturnParams) error {
+	_, err := q.db.Exec(ctx, saveReturn,
+		arg.ID,
+		arg.Status,
+		arg.Lines,
+		arg.ShopNote,
+		arg.RefundYen,
+	)
+	return err
+}
+
 const saveSellerOrder = `-- name: SaveSellerOrder :exec
-UPDATE seller_orders SET status = $2, canceled_by = $3, cancel_reason = $4, updated_at = now() WHERE id = $1
+UPDATE seller_orders SET status = $2, canceled_by = $3, cancel_reason = $4, carrier_name = $5, tracking_number = $6, tracking_url = $7,
+    tracked_at = $8, shipped_at = $9, delivered_at = $10, updated_at = now() WHERE id = $1
 `
 
 type SaveSellerOrderParams struct {
-	ID           string
-	Status       string
-	CanceledBy   string
-	CancelReason string
+	ID             string
+	Status         string
+	CanceledBy     string
+	CancelReason   string
+	CarrierName    string
+	TrackingNumber string
+	TrackingUrl    string
+	TrackedAt      pgtype.Timestamptz
+	ShippedAt      pgtype.Timestamptz
+	DeliveredAt    pgtype.Timestamptz
 }
 
 func (q *Queries) SaveSellerOrder(ctx context.Context, arg SaveSellerOrderParams) error {
@@ -685,25 +952,14 @@ func (q *Queries) SaveSellerOrder(ctx context.Context, arg SaveSellerOrderParams
 		arg.Status,
 		arg.CanceledBy,
 		arg.CancelReason,
+		arg.CarrierName,
+		arg.TrackingNumber,
+		arg.TrackingUrl,
+		arg.TrackedAt,
+		arg.ShippedAt,
+		arg.DeliveredAt,
 	)
 	return err
-}
-
-const setRefunded = `-- name: SetRefunded :execrows
-UPDATE seller_orders SET refunded_yen = $2, updated_at = now() WHERE id = $1
-`
-
-type SetRefundedParams struct {
-	ID          string
-	RefundedYen int64
-}
-
-func (q *Queries) SetRefunded(ctx context.Context, arg SetRefundedParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setRefunded, arg.ID, arg.RefundedYen)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const unclaimOrder = `-- name: UnclaimOrder :exec

@@ -28,6 +28,8 @@ type fake struct {
 	// down に入れた操作は失敗する。lost に入れた操作は、行われるが返答が届かない。
 	down, lost map[string]bool
 	calls      map[string]int
+	// packed は、店舗が発送の準備を始めた店舗別注文。shipped は発送したもの。
+	packed, shipped map[string]bool
 }
 
 type reservation struct {
@@ -45,6 +47,7 @@ func newFake() *fake {
 		},
 		reservations: map[string]*reservation{}, payments: map[string]*usecase.Payment{},
 		down: map[string]bool{}, lost: map[string]bool{}, calls: map[string]int{},
+		packed: map[string]bool{}, shipped: map[string]bool{},
 	}
 }
 
@@ -195,6 +198,18 @@ func (f *fake) CancelPayment(_ context.Context, id string) (usecase.Payment, err
 		if p.Status < usecase.PaymentCaptured {
 			p.Status, p.ActionURL = usecase.PaymentCanceled, ""
 		}
+	})
+}
+
+func (f *fake) StopShipment(_ context.Context, _, _ string, c usecase.CancelInput) error {
+	return f.do("stop", func() error {
+		switch {
+		case f.shipped[c.SellerOrderID]:
+			return domain.ErrShipped
+		case f.packed[c.SellerOrderID] && c.By == domain.ByBuyer:
+			return domain.ErrPreparing
+		}
+		return nil
 	})
 }
 

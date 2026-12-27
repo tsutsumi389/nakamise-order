@@ -2,6 +2,8 @@
 package convert
 
 import (
+	"time"
+
 	catalogv1 "github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/catalog/v1"
 	orderv1 "github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/order/v1"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -17,6 +19,9 @@ var TaxCategory = map[domain.TaxCategory]catalogv1.TaxCategory{
 var SellerStatus = map[domain.SellerStatus]orderv1.SellerOrderStatus{
 	domain.SellerPending:   orderv1.SellerOrderStatus_SELLER_ORDER_STATUS_PENDING,
 	domain.SellerConfirmed: orderv1.SellerOrderStatus_SELLER_ORDER_STATUS_CONFIRMED,
+	domain.SellerPreparing: orderv1.SellerOrderStatus_SELLER_ORDER_STATUS_PREPARING,
+	domain.SellerShipped:   orderv1.SellerOrderStatus_SELLER_ORDER_STATUS_SHIPPED,
+	domain.SellerDelivered: orderv1.SellerOrderStatus_SELLER_ORDER_STATUS_DELIVERED,
 	domain.SellerCanceled:  orderv1.SellerOrderStatus_SELLER_ORDER_STATUS_CANCELED,
 }
 
@@ -24,6 +29,21 @@ var CanceledBy = map[domain.CanceledBy]orderv1.CanceledBy{
 	domain.ByBuyer: orderv1.CanceledBy_CANCELED_BY_BUYER,
 	domain.ByShop:  orderv1.CanceledBy_CANCELED_BY_SHOP,
 	domain.ByStaff: orderv1.CanceledBy_CANCELED_BY_STAFF,
+}
+
+var ReturnStatus = map[domain.ReturnStatus]orderv1.ReturnStatus{
+	domain.ReturnRequested:   orderv1.ReturnStatus_RETURN_STATUS_REQUESTED,
+	domain.ReturnApproved:    orderv1.ReturnStatus_RETURN_STATUS_APPROVED,
+	domain.ReturnRejected:    orderv1.ReturnStatus_RETURN_STATUS_REJECTED,
+	domain.ReturnRefunding:   orderv1.ReturnStatus_RETURN_STATUS_REFUNDING,
+	domain.ReturnRefunded:    orderv1.ReturnStatus_RETURN_STATUS_REFUNDED,
+	domain.ReturnNotAccepted: orderv1.ReturnStatus_RETURN_STATUS_NOT_ACCEPTED,
+}
+
+var ReturnReason = map[domain.ReturnReason]orderv1.ReturnReason{
+	domain.ReasonDefective:   orderv1.ReturnReason_RETURN_REASON_DEFECTIVE,
+	domain.ReasonWrongItem:   orderv1.ReturnReason_RETURN_REASON_WRONG_ITEM,
+	domain.ReasonChangedMind: orderv1.ReturnReason_RETURN_REASON_CHANGED_MIND,
 }
 
 var orderStatus = map[domain.Status]orderv1.OrderStatus{
@@ -80,6 +100,10 @@ func SellerOrder(so domain.SellerOrder) *orderv1.SellerOrder {
 		Id: so.ID, ShopId: so.ShopID, ShopName: so.ShopName, Status: SellerStatus[so.Status],
 		ItemsTotalYen: so.ItemsTotal, ShippingFeeYen: so.ShippingFee, TotalYen: so.Total,
 		CanceledBy: CanceledBy[so.CanceledBy], CancelReason: so.CancelReason, RefundedYen: so.Refunded,
+		Delivery: delivery(so.Delivery), Cancelable: so.Status == domain.SellerConfirmed, Returnable: so.Returnable(time.Now()),
+	}
+	for i := range so.Returns {
+		res.Returns = append(res.Returns, Return(so.ID, &so.Returns[i]))
 	}
 	for _, l := range so.Lines {
 		res.Lines = append(res.Lines, &orderv1.OrderLine{
@@ -107,4 +131,35 @@ func address(a domain.Address) *orderv1.ShippingAddress {
 	return &orderv1.ShippingAddress{
 		RecipientName: a.Recipient, PostalCode: a.PostalCode, Prefecture: a.Prefecture, AddressLine1: a.Line1, AddressLine2: a.Line2, PhoneNumber: a.Phone,
 	}
+}
+
+func delivery(d domain.Delivery) *orderv1.Delivery {
+	if d.ShippedAt.IsZero() {
+		return nil
+	}
+	return &orderv1.Delivery{
+		CarrierName: d.CarrierName, TrackingNumber: d.Number, TrackingUrl: d.URL, ShippedAt: timestamp(d.ShippedAt), DeliveredAt: timestamp(d.DeliveredAt),
+	}
+}
+
+func timestamp(t time.Time) *timestamppb.Timestamp {
+	if t.IsZero() {
+		return nil
+	}
+	return timestamppb.New(t)
+}
+
+func Return(sellerOrderID string, r *domain.Return) *orderv1.Return {
+	return &orderv1.Return{
+		Id: r.ID, SellerOrderId: sellerOrderID, Status: ReturnStatus[r.Status], Reason: ReturnReason[r.Reason], Detail: r.Detail,
+		Lines: ReturnLines(r.Lines), ShopNote: r.ShopNote, RefundYen: r.Refund, RequestedAt: timestamppb.New(r.RequestedAt),
+	}
+}
+
+func ReturnLines(lines []domain.ReturnLine) []*orderv1.ReturnLine {
+	res := make([]*orderv1.ReturnLine, len(lines))
+	for i, l := range lines {
+		res[i] = &orderv1.ReturnLine{SkuId: l.SKUID, Quantity: l.Quantity, AcceptedQuantity: l.Accepted}
+	}
+	return res
 }

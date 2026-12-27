@@ -39,6 +39,9 @@ SELECT * FROM orders WHERE id = $1 FOR UPDATE;
 -- name: LockOrderOf :one
 SELECT * FROM orders WHERE id = (SELECT s.order_id FROM seller_orders s WHERE s.id = $1) FOR UPDATE;
 
+-- name: GetOrderOf :one
+SELECT * FROM orders WHERE id = (SELECT s.order_id FROM seller_orders s WHERE s.id = $1);
+
 -- name: ListOrders :many
 SELECT * FROM orders WHERE buyer = sqlc.arg(buyer) AND status <> 'failed' AND id < sqlc.arg(before)
 ORDER BY id DESC LIMIT sqlc.arg(max_rows);
@@ -80,7 +83,29 @@ WHERE id = $1 AND status = 'awaiting_payment';
 UPDATE orders SET status = $2, failure_reason = $3, payment_method_token = $4, action_url = $5, updated_at = now() WHERE id = $1;
 
 -- name: SaveSellerOrder :exec
-UPDATE seller_orders SET status = $2, canceled_by = $3, cancel_reason = $4, updated_at = now() WHERE id = $1;
+UPDATE seller_orders SET status = $2, canceled_by = $3, cancel_reason = $4, carrier_name = $5, tracking_number = $6, tracking_url = $7,
+    tracked_at = $8, shipped_at = $9, delivered_at = $10, updated_at = now() WHERE id = $1;
 
--- name: SetRefunded :execrows
-UPDATE seller_orders SET refunded_yen = $2, updated_at = now() WHERE id = $1;
+-- name: AddRefunded :execrows
+UPDATE seller_orders SET refunded_yen = refunded_yen + sqlc.arg(amount), updated_at = now() WHERE id = sqlc.arg(id);
+
+-- name: ListSellerOrdersByID :many
+SELECT * FROM seller_orders WHERE id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: ListReturns :many
+SELECT * FROM returns WHERE seller_order_id = ANY(sqlc.arg(seller_order_ids)::uuid[]) ORDER BY id DESC;
+
+-- name: ListShopReturns :many
+SELECT id, seller_order_id FROM returns
+WHERE shop_id = sqlc.arg(shop_id) AND id < sqlc.arg(before) AND (sqlc.arg(status)::text = '' OR status = sqlc.arg(status)::text)
+ORDER BY id DESC LIMIT sqlc.arg(max_rows);
+
+-- name: FindReturn :one
+SELECT seller_order_id FROM returns WHERE id = $1;
+
+-- name: InsertReturn :exec
+INSERT INTO returns (id, seller_order_id, shop_id, idempotency_key, status, reason, detail, lines, requested_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
+
+-- name: SaveReturn :exec
+UPDATE returns SET status = $2, lines = $3, shop_note = $4, refund_yen = $5, updated_at = now() WHERE id = $1;

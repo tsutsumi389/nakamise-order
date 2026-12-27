@@ -11,6 +11,8 @@ const PaymentWindow = 15 * time.Minute
 var (
 	ErrOrderNotFound  = errors.New("注文が見つかりません")
 	ErrNotCancelable  = errors.New("この注文は取り消せません")
+	ErrPreparing      = errors.New("店舗が発送の準備を始めたため、取り消せません。届いた後に、返品をお申し込みください")
+	ErrShipped        = errors.New("発送した注文は取り消せません")
 	ErrReasonRequired = errors.New("取り消す理由を1から200文字で入力してください")
 )
 
@@ -39,8 +41,14 @@ type SellerStatus string
 const (
 	SellerPending   SellerStatus = "pending"
 	SellerConfirmed SellerStatus = "confirmed"
+	SellerPreparing SellerStatus = "preparing" // 店舗が発送の準備を始めた
+	SellerShipped   SellerStatus = "shipped"
+	SellerDelivered SellerStatus = "delivered"
 	SellerCanceled  SellerStatus = "canceled"
 )
+
+// sellerStep は、発送の進む順番。遅れて届いた古い知らせで、状態を戻さないために使う。
+var sellerStep = map[SellerStatus]int{SellerConfirmed: 1, SellerPreparing: 2, SellerShipped: 3, SellerDelivered: 4}
 
 // CanceledBy は、取り消した人。
 type CanceledBy string
@@ -63,6 +71,8 @@ type SellerOrder struct {
 	CanceledBy           CanceledBy
 	CancelReason         string
 	Refunded             int64
+	Delivery             Delivery
+	Returns              []Return // 新しい順
 }
 
 // Order は、1回の支払いでまとめて買う注文。
@@ -121,7 +131,7 @@ func (o *Order) Fail(r FailureReason) {
 
 func (o *Order) endPayment() { o.Token, o.ActionURL = "", "" }
 
-// Cancel は、成立した注文のうち1店舗の分を取り消し、その店舗別注文を返す。
+// Cancel は、成立した注文のうち1店舗の分を取り消し、その店舗別注文を返す。発送は、先に止めておく。
 // 取り消し済みなら changed は false。
 func (o *Order) Cancel(sellerOrderID string, by CanceledBy, reason string) (so *SellerOrder, changed bool, err error) {
 	if by != ByBuyer && !between(reason, 1, 200) {
@@ -135,11 +145,23 @@ func (o *Order) Cancel(sellerOrderID string, by CanceledBy, reason string) (so *
 		switch so.Status {
 		case SellerCanceled:
 			return so, false, nil
-		case SellerConfirmed:
+		case SellerShipped, SellerDelivered:
+			return nil, false, ErrShipped
+		case SellerConfirmed, SellerPreparing:
 			so.Status, so.CanceledBy, so.CancelReason = SellerCanceled, by, reason
 			return so, true, nil
 		}
 		return nil, false, ErrNotCancelable
 	}
 	return nil, false, ErrOrderNotFound
+}
+
+// SellerOrder は、IDの店舗別注文を返す。なければ nil。
+func (o *Order) SellerOrder(id string) *SellerOrder {
+	for i := range o.SellerOrders {
+		if o.SellerOrders[i].ID == id {
+			return &o.SellerOrders[i]
+		}
+	}
+	return nil
 }

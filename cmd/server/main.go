@@ -47,7 +47,8 @@ func setup(a *app.App, others usecase.Services, returnOrigins []string) error {
 		Cart:   cart,
 		Place:  usecase.Place{Store: store, Cart: cart, Progress: progress, ReturnOrigins: returnOrigins},
 		Read:   usecase.Read{Store: store, Progress: progress},
-		Cancel: usecase.Cancel{Store: store},
+		Cancel: usecase.Cancel{Store: store, Services: others},
+		Return: usecase.Return{Store: store},
 	}
 	a.Server.Handle(func(opts ...connect.HandlerOption) (string, http.Handler) {
 		return orderv1connect.NewOrderServiceHandler(h, opts...)

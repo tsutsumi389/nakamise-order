@@ -1,4 +1,4 @@
-// Package services は、catalog、seller、inventory、payment のAPIを呼ぶ。
+// Package services は、catalog、seller、inventory、payment、fulfillment のAPIを呼ぶ。
 package services
 
 import (
@@ -8,6 +8,8 @@ import (
 	"connectrpc.com/connect"
 	catalogv1 "github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/catalog/v1"
 	"github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/catalog/v1/catalogv1connect"
+	fulfillmentv1 "github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/fulfillment/v1"
+	"github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/fulfillment/v1/fulfillmentv1connect"
 	inventoryv1 "github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/inventory/v1"
 	"github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/inventory/v1/inventoryv1connect"
 	paymentv1 "github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/payment/v1"
@@ -22,18 +24,20 @@ import (
 
 // Services は usecase.Services の実装。
 type Services struct {
-	catalog   catalogv1connect.CatalogServiceClient
-	seller    sellerv1connect.SellerServiceClient
-	inventory inventoryv1connect.InventoryServiceClient
-	payment   paymentv1connect.PaymentServiceClient
+	catalog     catalogv1connect.CatalogServiceClient
+	seller      sellerv1connect.SellerServiceClient
+	inventory   inventoryv1connect.InventoryServiceClient
+	payment     paymentv1connect.PaymentServiceClient
+	fulfillment fulfillmentv1connect.FulfillmentServiceClient
 }
 
 func New(c *http.Client, url string, opts connect.ClientOption) *Services {
 	return &Services{
-		catalog:   catalogv1connect.NewCatalogServiceClient(c, url, opts),
-		seller:    sellerv1connect.NewSellerServiceClient(c, url, opts),
-		inventory: inventoryv1connect.NewInventoryServiceClient(c, url, opts),
-		payment:   paymentv1connect.NewPaymentServiceClient(c, url, opts),
+		catalog:     catalogv1connect.NewCatalogServiceClient(c, url, opts),
+		seller:      sellerv1connect.NewSellerServiceClient(c, url, opts),
+		inventory:   inventoryv1connect.NewInventoryServiceClient(c, url, opts),
+		payment:     paymentv1connect.NewPaymentServiceClient(c, url, opts),
+		fulfillment: fulfillmentv1connect.NewFulfillmentServiceClient(c, url, opts),
 	}
 }
 
@@ -184,4 +188,23 @@ func payment(p *paymentv1.Payment) usecase.Payment {
 		}
 	}
 	return res
+}
+
+var stoppedBy = map[domain.CanceledBy]fulfillmentv1.StoppedBy{
+	domain.ByBuyer: fulfillmentv1.StoppedBy_STOPPED_BY_BUYER,
+	domain.ByShop:  fulfillmentv1.StoppedBy_STOPPED_BY_SHOP,
+	domain.ByStaff: fulfillmentv1.StoppedBy_STOPPED_BY_STAFF,
+}
+
+func (s *Services) StopShipment(ctx context.Context, orderID, shopID string, c usecase.CancelInput) error {
+	_, err := s.fulfillment.StopShipment(ctx, connect.NewRequest(&fulfillmentv1.StopShipmentRequest{
+		OrderId: orderID, ShopId: shopID, SellerOrderId: c.SellerOrderID, StoppedBy: stoppedBy[c.By], RequestedBy: c.RequestedBy, Reason: c.Reason,
+	}))
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition {
+		return err
+	}
+	if c.By == domain.ByBuyer {
+		return domain.ErrPreparing
+	}
+	return domain.ErrShipped
 }

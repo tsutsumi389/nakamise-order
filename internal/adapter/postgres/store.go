@@ -133,6 +133,11 @@ func (s *Store) GetOrder(ctx context.Context, id string) (*domain.Order, error) 
 	return found(ctx, s.q(), row, err)
 }
 
+func (s *Store) GetOrderOf(ctx context.Context, sellerOrderID string) (*domain.Order, error) {
+	row, err := s.q().GetOrderOf(ctx, sellerOrderID)
+	return found(ctx, s.q(), row, err)
+}
+
 func (s *Store) ListOrders(ctx context.Context, buyer, before string, limit int32) ([]*domain.Order, error) {
 	rows, err := s.q().ListOrders(ctx, sqlcgen.ListOrdersParams{Buyer: buyer, Before: before, MaxRows: limit})
 	if err != nil {
@@ -170,6 +175,35 @@ func (s *Store) ListShopOrders(ctx context.Context, shopID string, status domain
 		return nil, err
 	}
 	return s.shopOrders(ctx, rows)
+}
+
+func (s *Store) ListShopReturns(ctx context.Context, shopID string, status domain.ReturnStatus, before string, limit int32) ([]usecase.ShopReturn, error) {
+	rows, err := s.q().ListShopReturns(ctx, sqlcgen.ListShopReturnsParams{ShopID: shopID, Before: before, Status: string(status), MaxRows: limit})
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(rows))
+	for i, r := range rows {
+		ids[i] = r.SellerOrderID
+	}
+	sellers, err := s.q().ListSellerOrdersByID(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	orders, err := s.shopOrders(ctx, sellers)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]*domain.Order, len(orders))
+	for _, o := range orders {
+		byID[o.SellerOrders[0].ID] = o
+	}
+	res := make([]usecase.ShopReturn, len(rows))
+	for i, r := range rows {
+		o := byID[r.SellerOrderID]
+		res[i] = usecase.ShopReturn{Order: o, Return: o.SellerOrders[0].Return(r.ID)}
+	}
+	return res, nil
 }
 
 // shopOrders は、渡した店舗別注文だけを含む注文を、同じ順番で返す。他の店舗の分は読まない。
@@ -262,6 +296,21 @@ func assemble(ctx context.Context, q *sqlcgen.Queries, rows []sqlcgen.Order, sel
 			UnitPrice: l.UnitPriceYen, Tax: domain.TaxCategory(l.TaxCategory),
 		}})
 	}
+	returnRows, err := q.ListReturns(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	returns := map[string][]domain.Return{}
+	for _, r := range returnRows {
+		ret := domain.Return{
+			ID: r.ID, Key: r.IdempotencyKey, Status: domain.ReturnStatus(r.Status), Reason: domain.ReturnReason(r.Reason), Detail: r.Detail,
+			ShopNote: r.ShopNote, Refund: r.RefundYen, RequestedAt: r.RequestedAt,
+		}
+		if err := json.Unmarshal(r.Lines, &ret.Lines); err != nil {
+			return nil, fmt.Errorf("返品 %s の商品: %w", r.ID, err)
+		}
+		returns[r.SellerOrderID] = append(returns[r.SellerOrderID], ret)
+	}
 	res := make([]*domain.Order, len(rows))
 	index := make(map[string]*domain.Order, len(rows))
 	for i, r := range rows {
@@ -281,6 +330,11 @@ func assemble(ctx context.Context, q *sqlcgen.Queries, rows []sqlcgen.Order, sel
 			ID: s.ID, ShopID: s.ShopID, ShopName: s.ShopName, Status: domain.SellerStatus(s.Status), Lines: lines[s.ID],
 			ItemsTotal: s.ItemsTotalYen, ShippingFee: s.ShippingFeeYen, Total: s.TotalYen,
 			CanceledBy: domain.CanceledBy(s.CanceledBy), CancelReason: s.CancelReason, Refunded: s.RefundedYen,
+			Delivery: domain.Delivery{
+				Tracking:  domain.Tracking{CarrierName: s.CarrierName, Number: s.TrackingNumber, URL: s.TrackingUrl},
+				TrackedAt: s.TrackedAt.Time, ShippedAt: s.ShippedAt.Time, DeliveredAt: s.DeliveredAt.Time,
+			},
+			Returns: returns[s.ID],
 		}
 		if err := json.Unmarshal(s.Taxes, &so.Taxes); err != nil {
 			return nil, fmt.Errorf("店舗別注文 %s の消費税: %w", s.ID, err)

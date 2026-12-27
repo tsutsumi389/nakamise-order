@@ -14,8 +14,16 @@ type Read struct {
 	Progress Progress
 }
 
-// Order は本人の注文を返す。他の人の注文は、あることも知らせない。
+// Order は本人の注文を返す。他のサービスには、どの注文も返す。
 func (u Read) Order(ctx context.Context, id string) (*domain.Order, error) {
+	if authn.RequireKind(ctx, authn.KindService) == nil {
+		return u.Store.GetOrder(ctx, id)
+	}
+	return u.own(ctx, id)
+}
+
+// own は本人の注文を返す。他の人の注文は、あることも知らせない。
+func (u Read) own(ctx context.Context, id string) (*domain.Order, error) {
 	buyer, err := buyerOf(ctx, authn.KindMember)
 	if err != nil {
 		return nil, err
@@ -32,7 +40,7 @@ func (u Read) Order(ctx context.Context, id string) (*domain.Order, error) {
 
 // Resume は、本人の注文の支払いを進めてから返す。
 func (u Read) Resume(ctx context.Context, id string) (*domain.Order, error) {
-	o, err := u.Order(ctx, id)
+	o, err := u.own(ctx, id)
 	if err != nil || o.Status != domain.AwaitingPayment {
 		return o, err
 	}

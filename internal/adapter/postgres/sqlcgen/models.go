@@ -6,6 +6,8 @@ package sqlcgen
 
 import (
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type CartItem struct {
@@ -52,6 +54,21 @@ type OrderLine struct {
 	TaxCategory   string
 }
 
+type Return struct {
+	ID             string
+	SellerOrderID  string
+	ShopID         string
+	IdempotencyKey string
+	Status         string
+	Reason         string
+	Detail         string
+	Lines          []byte
+	ShopNote       string
+	RefundYen      int64
+	RequestedAt    time.Time
+	UpdatedAt      time.Time
+}
+
 type SellerOrder struct {
 	ID             string
 	OrderID        string
@@ -66,4 +83,10 @@ type SellerOrder struct {
 	CancelReason   string
 	RefundedYen    int64
 	UpdatedAt      time.Time
+	CarrierName    string
+	TrackingNumber string
+	TrackingUrl    string
+	TrackedAt      pgtype.Timestamptz
+	ShippedAt      pgtype.Timestamptz
+	DeliveredAt    pgtype.Timestamptz
 }

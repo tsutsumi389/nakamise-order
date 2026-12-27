@@ -8,6 +8,7 @@ import (
 
 	"connectrpc.com/connect"
 	orderv1 "github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/order/v1"
+	"github.com/tsutsumi389/nakamise-service-kit/authn"
 
 	"github.com/tsutsumi389/nakamise-order/internal/adapter/convert"
 	"github.com/tsutsumi389/nakamise-order/internal/domain"
@@ -22,6 +23,7 @@ type Handler struct {
 	Place  usecase.Place
 	Read   usecase.Read
 	Cancel usecase.Cancel
+	Return usecase.Return
 }
 
 func (h *Handler) GetCart(ctx context.Context, _ *connect.Request[orderv1.GetCartRequest]) (*connect.Response[orderv1.GetCartResponse], error) {
@@ -84,7 +86,11 @@ func (h *Handler) GetOrder(ctx context.Context, req *connect.Request[orderv1.Get
 	if err != nil {
 		return nil, toError(err)
 	}
-	return connect.NewResponse(&orderv1.GetOrderResponse{Order: convert.Order(o)}), nil
+	res := convert.Order(o)
+	if authn.RequireKind(ctx, authn.KindService) == nil {
+		res.BuyerSubject = o.Buyer
+	}
+	return connect.NewResponse(&orderv1.GetOrderResponse{Order: res}), nil
 }
 
 func (h *Handler) ListOrders(ctx context.Context, req *connect.Request[orderv1.ListOrdersRequest]) (*connect.Response[orderv1.ListOrdersResponse], error) {
@@ -134,13 +140,7 @@ func (h *Handler) ListShopOrders(ctx context.Context, req *connect.Request[order
 	if err != nil {
 		return nil, err
 	}
-	var status domain.SellerStatus
-	for k, v := range convert.SellerStatus {
-		if v == req.Msg.GetStatus() {
-			status = k
-		}
-	}
-	rows, err := h.Read.ShopOrders(ctx, req.Msg.GetShopId(), status, before, size+1)
+	rows, err := h.Read.ShopOrders(ctx, req.Msg.GetShopId(), keyOf(convert.SellerStatus, req.Msg.GetStatus()), before, size+1)
 	if err != nil {
 		return nil, toError(err)
 	}
@@ -164,12 +164,76 @@ func (h *Handler) CancelShopOrder(ctx context.Context, req *connect.Request[orde
 	if err != nil {
 		return nil, toError(err)
 	}
-	for _, so := range o.SellerOrders {
-		if so.ID == m.GetSellerOrderId() {
-			return connect.NewResponse(&orderv1.CancelShopOrderResponse{Order: convert.ShopOrder(o, so)}), nil
+	return connect.NewResponse(&orderv1.CancelShopOrderResponse{Order: convert.ShopOrder(o, *o.SellerOrder(m.GetSellerOrderId()))}), nil
+}
+
+func (h *Handler) RequestReturn(ctx context.Context, req *connect.Request[orderv1.RequestReturnRequest]) (*connect.Response[orderv1.RequestReturnResponse], error) {
+	m := req.Msg
+	if err := requireID(m.GetSellerOrderId()); err != nil {
+		return nil, err
+	}
+	r := domain.Return{Key: m.GetIdempotencyKey(), Reason: keyOf(convert.ReturnReason, m.GetReason()), Detail: m.GetDetail()}
+	for _, l := range m.GetLines() {
+		r.Lines = append(r.Lines, domain.ReturnLine{SKUID: l.GetSkuId(), Quantity: l.GetQuantity()})
+	}
+	o, err := h.Return.Request(ctx, m.GetSellerOrderId(), r)
+	if err != nil {
+		return nil, toError(err)
+	}
+	return connect.NewResponse(&orderv1.RequestReturnResponse{Order: convert.Order(o)}), nil
+}
+
+func (h *Handler) ListShopReturns(ctx context.Context, req *connect.Request[orderv1.ListShopReturnsRequest]) (*connect.Response[orderv1.ListShopReturnsResponse], error) {
+	before, size, err := page(req.Msg.GetPageToken(), req.Msg.GetPageSize(), 50)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := h.Return.List(ctx, req.Msg.GetShopId(), keyOf(convert.ReturnStatus, req.Msg.GetStatus()), before, size+1)
+	if err != nil {
+		return nil, toError(err)
+	}
+	res := &orderv1.ListShopReturnsResponse{}
+	if len(rows) > int(size) {
+		rows = rows[:size]
+		res.NextPageToken = rows[size-1].Return.ID
+	}
+	for _, r := range rows {
+		so := r.Order.SellerOrders[0]
+		res.Returns = append(res.Returns, &orderv1.ShopReturn{
+			Return: convert.Return(so.ID, r.Return), OrderNumber: r.Order.Number, SellerOrder: convert.SellerOrder(so),
+		})
+	}
+	return connect.NewResponse(res), nil
+}
+
+func (h *Handler) ApproveReturn(ctx context.Context, req *connect.Request[orderv1.ApproveReturnRequest]) (*connect.Response[orderv1.ApproveReturnResponse], error) {
+	if err := requireID(req.Msg.GetReturnId()); err != nil {
+		return nil, err
+	}
+	if err := h.Return.Approve(ctx, req.Msg.GetShopId(), req.Msg.GetReturnId()); err != nil {
+		return nil, toError(err)
+	}
+	return connect.NewResponse(&orderv1.ApproveReturnResponse{}), nil
+}
+
+func (h *Handler) RejectReturn(ctx context.Context, req *connect.Request[orderv1.RejectReturnRequest]) (*connect.Response[orderv1.RejectReturnResponse], error) {
+	if err := requireID(req.Msg.GetReturnId()); err != nil {
+		return nil, err
+	}
+	if err := h.Return.Reject(ctx, req.Msg.GetShopId(), req.Msg.GetReturnId(), req.Msg.GetReason()); err != nil {
+		return nil, toError(err)
+	}
+	return connect.NewResponse(&orderv1.RejectReturnResponse{}), nil
+}
+
+// keyOf は、APIの値を業務の言葉に戻す。対応するものがなければ空を返す。
+func keyOf[K, V comparable](m map[K]V, want V) (key K) {
+	for k, v := range m {
+		if v == want {
+			return k
 		}
 	}
-	return nil, toError(domain.ErrOrderNotFound)
+	return key
 }
 
 func requireID(id string) error {
@@ -196,12 +260,15 @@ func page(token string, size, fallback int32) (string, int32, error) {
 func toError(err error) error {
 	for code, targets := range map[connect.Code][]error{
 		connect.CodeInvalidArgument: {
-			domain.ErrInvalidQuantity, domain.ErrInvalidAddress, domain.ErrReasonRequired,
+			domain.ErrInvalidQuantity, domain.ErrInvalidAddress, domain.ErrReasonRequired, domain.ErrInvalidReturn,
 			usecase.ErrInvalidKey, usecase.ErrInvalidToken, usecase.ErrInvalidReturnURL,
 		},
-		connect.CodeFailedPrecondition: {domain.ErrCartFull, domain.ErrNotPurchasable, domain.ErrNotCancelable},
-		connect.CodeAlreadyExists:      {usecase.ErrKeyReused},
-		connect.CodeNotFound:           {domain.ErrOrderNotFound},
+		connect.CodeFailedPrecondition: {
+			domain.ErrCartFull, domain.ErrNotPurchasable, domain.ErrNotCancelable, domain.ErrPreparing, domain.ErrShipped,
+			domain.ErrNotReturnable, domain.ErrReturnAnswered,
+		},
+		connect.CodeAlreadyExists: {usecase.ErrKeyReused},
+		connect.CodeNotFound:      {domain.ErrOrderNotFound, domain.ErrReturnNotFound},
 	} {
 		for _, target := range targets {
 			if errors.Is(err, target) {
