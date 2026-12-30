@@ -47,6 +47,9 @@ func (s *Store) ListCart(ctx context.Context, buyer string) ([]domain.Item, erro
 	res := make([]domain.Item, len(rows))
 	for i, r := range rows {
 		res[i] = domain.Item{SKUID: r.SkuID, Quantity: r.Quantity}
+		if err := json.Unmarshal(r.Customizations, &res[i].Customizations); err != nil {
+			return nil, fmt.Errorf("カートの選択肢への答え: %w", err)
+		}
 	}
 	return res, nil
 }
@@ -55,9 +58,13 @@ func (s *Store) SetCart(ctx context.Context, buyer string, it domain.Item) error
 	if it.Quantity == 0 {
 		return s.q().DeleteCartItems(ctx, sqlcgen.DeleteCartItemsParams{Buyer: buyer, SkuIds: []string{it.SKUID}})
 	}
+	answers, err := customizations(it.Customizations)
+	if err != nil {
+		return err
+	}
 	return kitpg.InTx(ctx, s.pool, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
-		if err := q.UpsertCartItem(ctx, sqlcgen.UpsertCartItemParams{Buyer: buyer, SkuID: it.SKUID, Quantity: it.Quantity}); err != nil {
+		if err := q.UpsertCartItem(ctx, sqlcgen.UpsertCartItemParams{Buyer: buyer, SkuID: it.SKUID, Quantity: it.Quantity, Customizations: answers}); err != nil {
 			return err
 		}
 		n, err := q.CountCart(ctx, buyer)
@@ -66,6 +73,13 @@ func (s *Store) SetCart(ctx context.Context, buyer string, it domain.Item) error
 		}
 		return err
 	})
+}
+
+func customizations(list []domain.Customization) ([]byte, error) {
+	if list == nil {
+		return []byte("[]"), nil
+	}
+	return json.Marshal(list)
 }
 
 func (s *Store) InsertOrder(ctx context.Context, o *domain.Order, firstCheck time.Time) (existing *domain.Order, err error) {
@@ -99,14 +113,19 @@ func (s *Store) InsertOrder(ctx context.Context, o *domain.Order, firstCheck tim
 			if err := q.InsertSellerOrder(ctx, sqlcgen.InsertSellerOrderParams{
 				ID: so.ID, OrderID: o.ID, ShopID: so.ShopID, ShopName: so.ShopName, Status: string(so.Status),
 				ItemsTotalYen: so.ItemsTotal, ShippingFeeYen: so.ShippingFee, TotalYen: so.Total, Taxes: taxes,
-				DiscountYen: so.Discount, MallDiscountYen: so.Mall, Points: so.Points,
+				DiscountYen: so.Discount, MallDiscountYen: so.Mall, Points: so.Points, ShipBy: so.ShipBy,
 			}); err != nil {
 				return err
 			}
 			for i, l := range so.Lines {
+				answers, err := customizations(l.Customizations)
+				if err != nil {
+					return err
+				}
 				if err := q.InsertOrderLine(ctx, sqlcgen.InsertOrderLineParams{
 					SellerOrderID: so.ID, Position: int32(i), SkuID: l.SKUID, ProductID: l.ProductID, ProductName: l.ProductName, SkuName: l.SKUName,
 					ImageUrl: l.ImageURL, UnitPriceYen: l.UnitPrice, Quantity: l.Quantity, TaxCategory: string(l.Tax), DiscountYen: l.Discount,
+					Customizations: answers, OptionsYen: l.Extra,
 				}); err != nil {
 					return err
 				}
@@ -292,7 +311,11 @@ func assemble(ctx context.Context, q *sqlcgen.Queries, rows []sqlcgen.Order, sel
 	}
 	lines := map[string][]domain.Line{}
 	for _, l := range lineRows {
-		lines[l.SellerOrderID] = append(lines[l.SellerOrderID], domain.Line{Quantity: l.Quantity, Discount: l.DiscountYen, Offer: domain.Offer{
+		var answers []domain.Customization
+		if err := json.Unmarshal(l.Customizations, &answers); err != nil {
+			return nil, fmt.Errorf("店舗別注文 %s の選択肢への答え: %w", l.SellerOrderID, err)
+		}
+		lines[l.SellerOrderID] = append(lines[l.SellerOrderID], domain.Line{Quantity: l.Quantity, Customizations: answers, Extra: l.OptionsYen, Discount: l.DiscountYen, Offer: domain.Offer{
 			SKUID: l.SkuID, ProductID: l.ProductID, ProductName: l.ProductName, SKUName: l.SkuName, ImageURL: l.ImageUrl,
 			UnitPrice: l.UnitPriceYen, Tax: domain.TaxCategory(l.TaxCategory),
 		}})
@@ -329,7 +352,7 @@ func assemble(ctx context.Context, q *sqlcgen.Queries, rows []sqlcgen.Order, sel
 	for _, s := range sellers {
 		so := domain.SellerOrder{
 			ID: s.ID, ShopID: s.ShopID, ShopName: s.ShopName, Status: domain.SellerStatus(s.Status), Lines: lines[s.ID],
-			ItemsTotal: s.ItemsTotalYen, ShippingFee: s.ShippingFeeYen, Total: s.TotalYen,
+			ItemsTotal: s.ItemsTotalYen, ShippingFee: s.ShippingFeeYen, Total: s.TotalYen, ShipBy: s.ShipBy,
 			ShopDiscount: domain.ShopDiscount{Discount: s.DiscountYen, Mall: s.MallDiscountYen, Points: s.Points},
 			CanceledBy:   domain.CanceledBy(s.CanceledBy), CancelReason: s.CancelReason, Refunded: s.RefundedYen,
 			Delivery: domain.Delivery{

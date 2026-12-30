@@ -68,7 +68,11 @@ func (t *txStore) PublishConfirmed(ctx context.Context, o *domain.Order) error {
 		OrderId: o.ID, OrderNumber: o.Number, BuyerSubject: o.Buyer, PaymentId: o.PaymentID, ReservationId: o.ReservationID, TotalYen: o.Total,
 	}
 	for _, so := range o.SellerOrders {
-		e.SellerOrders = append(e.SellerOrders, convert.SellerOrder(so))
+		m := convert.SellerOrder(so)
+		for _, l := range m.GetLines() {
+			l.Customizations = nil // 名入れやメッセージには、人の名前が入ることがある
+		}
+		e.SellerOrders = append(e.SellerOrders, m)
 	}
 	return t.outbox.Add(ctx, t.tx, "", time.Now(), e)
 }

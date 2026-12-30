@@ -1,11 +1,11 @@
 -- お客さまが使う問い合わせは buyer で、店舗が使う問い合わせは shop_id で必ず絞る。
 
 -- name: ListCart :many
-SELECT sku_id, quantity FROM cart_items WHERE buyer = $1 ORDER BY added_at, sku_id;
+SELECT sku_id, quantity, customizations FROM cart_items WHERE buyer = $1 ORDER BY added_at, sku_id;
 
 -- name: UpsertCartItem :exec
-INSERT INTO cart_items (buyer, sku_id, quantity) VALUES ($1, $2, $3)
-ON CONFLICT (buyer, sku_id) DO UPDATE SET quantity = EXCLUDED.quantity;
+INSERT INTO cart_items (buyer, sku_id, quantity, customizations) VALUES ($1, $2, $3, $4)
+ON CONFLICT (buyer, sku_id) DO UPDATE SET quantity = EXCLUDED.quantity, customizations = EXCLUDED.customizations;
 
 -- name: DeleteCartItems :exec
 DELETE FROM cart_items WHERE buyer = sqlc.arg(buyer) AND sku_id = ANY(sqlc.arg(sku_ids)::uuid[]);
@@ -21,12 +21,13 @@ ON CONFLICT (buyer, idempotency_key) DO NOTHING;
 
 -- name: InsertSellerOrder :exec
 INSERT INTO seller_orders (id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes,
-                           discount_yen, mall_discount_yen, points)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12);
+                           discount_yen, mall_discount_yen, points, ship_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
 
 -- name: InsertOrderLine :exec
-INSERT INTO order_lines (seller_order_id, position, sku_id, product_id, product_name, sku_name, image_url, unit_price_yen, quantity, tax_category, discount_yen)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11);
+INSERT INTO order_lines (seller_order_id, position, sku_id, product_id, product_name, sku_name, image_url, unit_price_yen, quantity, tax_category, discount_yen,
+                         customizations, options_yen)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
 
 -- name: FindOrder :one
 SELECT * FROM orders WHERE buyer = $1 AND idempotency_key = $2;

@@ -233,6 +233,49 @@ func TestChangedCartIsNotOrdered(t *testing.T) {
 	}
 }
 
+// 送料は届け先で決まり、確認した額が届け先と合わなければ注文しない。発送の期限は、注文したときのものを持つ。
+func TestRegionalFeeAndShipBy(t *testing.T) {
+	e := start(t)
+	x := e.sku("a", 1000, 5)
+	setShop := func(shipBy string) {
+		e.with(func() {
+			s := e.shops["a"]
+			s.RegionalFees, s.ShipBy = map[string]int64{"北海道": 1500}, shipBy
+			e.shops["a"] = s
+		})
+	}
+	setShop("2027-01-05")
+	e.put(x, 1)
+	cart := func(prefecture string) *orderv1.Cart {
+		t.Helper()
+		r, err := e.buyer.GetCart(t.Context(), connect.NewRequest(&orderv1.GetCartRequest{Prefecture: prefecture}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Msg.GetCart()
+	}
+	for prefecture, want := range map[string]struct {
+		fee    int64
+		varies bool
+	}{"": {600, true}, "東京都": {600, false}, "北海道": {1500, false}} {
+		if s := cart(prefecture).GetShops()[0]; s.GetShippingFeeYen() != want.fee || s.GetShippingFeeVaries() != want.varies || s.GetShipBy() != "2027-01-05" {
+			t.Fatalf("%q: got %v", prefecture, s)
+		}
+	}
+
+	r := request("k", cart("東京都"))
+	r.ShippingAddress.Prefecture = "北海道"
+	if got := e.place(r); got.GetOrder() != nil || got.GetChangedCart().GetTotalYen() != 2500 {
+		t.Fatalf("東京都の送料で、北海道への注文が通りました: %v", got)
+	}
+	r.ExpectedTotalYen, r.IdempotencyKey = 2500, "k2"
+	o := e.place(r).GetOrder()
+	setShop("2027-02-01")
+	if so := e.get(o.GetId()).GetSellerOrders()[0]; so.GetShippingFeeYen() != 1500 || so.GetShipBy() != "2027-01-05" {
+		t.Fatalf("got %v", so)
+	}
+}
+
 // 確認した直後に売り切れたら、支払いを始めずにカートを返す。
 func TestSoldOutBeforePayment(t *testing.T) {
 	e := start(t)
@@ -485,5 +528,45 @@ func TestInvalidRequests(t *testing.T) {
 		change(r)
 		_, err := e.buyer.PlaceOrder(t.Context(), connect.NewRequest(r))
 		wantCode(t, name, err, connect.CodeInvalidArgument)
+	}
+}
+
+// 選択肢への答えが、カートから注文に写り、イベントには入らないことを確かめる。
+func TestCustomizedOrder(t *testing.T) {
+	e := start(t)
+	x := e.sku("a", 1000, 5)
+	engrave := domain.Option{Name: "名入れ", Text: true, MaxLength: 10, Extra: 300}
+	setOptions := func(options ...domain.Option) {
+		e.with(func() { o := e.offers[x]; o.Options = options; e.offers[x] = o })
+	}
+	setOptions(engrave)
+	want := []*orderv1.Customization{{Quantity: 1, Answers: []*orderv1.OptionAnswer{{Option: "名入れ", Value: "見本太郎"}}}, {Quantity: 1}}
+	res, err := e.buyer.SetCartItem(t.Context(), connect.NewRequest(&orderv1.SetCartItemRequest{SkuId: x, Quantity: 2, Customizations: want}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := res.Msg.GetCart()
+	if l := c.GetShops()[0].GetLines()[0]; c.GetTotalYen() != 2900 || l.GetOptionsYen() != 300 || len(l.GetCustomizations()) != 2 {
+		t.Fatalf("got %v", c)
+	}
+	_, err = e.buyer.SetCartItem(t.Context(), connect.NewRequest(&orderv1.SetCartItemRequest{SkuId: x, Quantity: 3, Customizations: want}))
+	wantCode(t, "数の合わない答え", err, connect.CodeInvalidArgument)
+
+	setOptions()
+	if got := e.place(request("k0", c)); got.GetOrder() != nil || got.GetChangedCart().GetShops()[0].GetLines()[0].GetIssue() != orderv1.CartIssue_CART_ISSUE_OPTIONS_CHANGED {
+		t.Fatalf("選択肢がなくなったのに注文できました: %v", got)
+	}
+	setOptions(engrave)
+	r := request("k", c)
+	if got := e.place(r); got.GetOrder() != nil {
+		t.Fatal("確認していない答えで注文できました")
+	}
+	r.Lines[0].Customizations, r.IdempotencyKey = c.GetShops()[0].GetLines()[0].GetCustomizations(), "k2"
+	l := e.get(e.place(r).GetOrder().GetId()).GetSellerOrders()[0].GetLines()[0]
+	if l.GetAmountYen() != 2300 || l.GetOptionsYen() != 300 || l.GetCustomizations()[0].GetAnswers()[0].GetValue() != "見本太郎" || !l.GetCustomizations()[0].GetAnswers()[0].GetText() {
+		t.Fatalf("got %v", l)
+	}
+	if n := e.count(`SELECT count(*) FROM kit.outbox WHERE subject LIKE '%OrderConfirmed' AND position(convert_to('見本太郎', 'UTF8') in data) = 0`); n != 1 {
+		t.Fatal("名入れの文がイベントに入っています")
 	}
 }

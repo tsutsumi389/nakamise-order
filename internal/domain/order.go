@@ -68,7 +68,8 @@ type SellerOrder struct {
 	ItemsTotal           int64
 	ShippingFee          int64
 	ShopDiscount
-	Total        int64 // 店舗の売上。モールが負担する値引きとポイントは引かない
+	ShipBy       string // 約束した発送の期限。なければ空
+	Total        int64  // 店舗の売上。モールが負担する値引きとポイントは引かない
 	Taxes        []Tax
 	CanceledBy   CanceledBy
 	CancelReason string
@@ -112,15 +113,16 @@ func NewOrder(newID func() string, number, buyer, coupon string, c *Cart, a Addr
 	for _, s := range c.Shops {
 		so := SellerOrder{
 			ID: newID(), ShopID: s.ID, ShopName: s.Name, Status: SellerPending,
-			ItemsTotal: s.ItemsTotal, ShippingFee: s.ShippingFee, ShopDiscount: s.ShopDiscount, Total: s.Total(),
+			ItemsTotal: s.ItemsTotal, ShippingFee: s.ShippingFee, ShipBy: s.ShipBy, ShopDiscount: s.ShopDiscount, Total: s.Total(),
 		}
 		for _, l := range s.Lines {
+			l.Options = nil
 			so.Lines = append(so.Lines, l.Line)
 		}
 		spread(so.Lines, so.Discount)
 		net := map[TaxCategory]int64{TaxStandard: so.ShippingFee}
 		for _, l := range so.Lines {
-			net[l.Tax] += l.net(l.Quantity)
+			l.addNet(net, l.Quantity)
 		}
 		so.Taxes = taxesOf(net)
 		o.SellerOrders = append(o.SellerOrders, so)

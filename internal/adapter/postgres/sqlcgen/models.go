@@ -11,10 +11,11 @@ import (
 )
 
 type CartItem struct {
-	Buyer    string
-	SkuID    string
-	Quantity int64
-	AddedAt  time.Time
+	Buyer          string
+	SkuID          string
+	Quantity       int64
+	AddedAt        time.Time
+	Customizations []byte
 }
 
 type Order struct {
@@ -44,17 +45,19 @@ type Order struct {
 }
 
 type OrderLine struct {
-	SellerOrderID string
-	Position      int32
-	SkuID         string
-	ProductID     string
-	ProductName   string
-	SkuName       string
-	ImageUrl      string
-	UnitPriceYen  int64
-	Quantity      int64
-	TaxCategory   string
-	DiscountYen   int64
+	SellerOrderID  string
+	Position       int32
+	SkuID          string
+	ProductID      string
+	ProductName    string
+	SkuName        string
+	ImageUrl       string
+	UnitPriceYen   int64
+	Quantity       int64
+	TaxCategory    string
+	DiscountYen    int64
+	Customizations []byte
+	OptionsYen     int64
 }
 
 type Return struct {
@@ -97,4 +100,5 @@ type SellerOrder struct {
 	DiscountYen     int64
 	MallDiscountYen int64
 	Points          int64
+	ShipBy          string
 }

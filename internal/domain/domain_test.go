@@ -8,7 +8,7 @@ import (
 )
 
 func fixture() ([]Item, map[string]Offer, map[string]Shop, map[string]int64) {
-	return []Item{{"tea", 2}, {"cup", 1}, {"cake", 3}},
+	return []Item{{SKUID: "tea", Quantity: 2}, {SKUID: "cup", Quantity: 1}, {SKUID: "cake", Quantity: 3}},
 		map[string]Offer{
 			"tea":  {SKUID: "tea", ShopID: "a", UnitPrice: 500, Tax: TaxReduced, Purchasable: true},
 			"cup":  {SKUID: "cup", ShopID: "b", UnitPrice: 1980, Tax: TaxStandard, Purchasable: true},
@@ -29,7 +29,7 @@ func TestCartTotals(t *testing.T) {
 	if got := NewCart(items, offers, shops, stock).Shops[0].ShippingFee; got != 0 {
 		t.Fatalf("送料が %d 円です", got)
 	}
-	if !c.Matches(items, 5379) || c.Matches(items, 5378) || c.Matches(items[:2], 5379) || c.Matches([]Item{{"tea", 2}, {"cup", 1}, {"cake", 2}}, 5379) {
+	if !c.Matches(items, 5379) || c.Matches(items, 5378) || c.Matches(items[:2], 5379) || c.Matches([]Item{{SKUID: "tea", Quantity: 2}, {SKUID: "cup", Quantity: 1}, {SKUID: "cake", Quantity: 2}}, 5379) {
 		t.Fatal("確認した中身との比較が違います")
 	}
 }

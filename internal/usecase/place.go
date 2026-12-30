@@ -78,7 +78,7 @@ func (u Place) Do(ctx context.Context, in PlaceInput) (*domain.Order, *domain.Ca
 		return nil, nil, err
 	}
 	if !found {
-		cart, err := u.Cart.priced(ctx, buyer, d)
+		cart, err := u.Cart.priced(ctx, buyer, in.Address.Prefecture, d)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -107,7 +107,7 @@ func (u Place) Do(ctx context.Context, in PlaceInput) (*domain.Order, *domain.Ca
 	}
 	if (o.FailureReason == domain.FailedOutOfStock || o.FailureReason == domain.FailedDiscount) && o.PaymentID == "" {
 		// 支払いを始める前に、売り切れたか、クーポンやポイントを使えなくなった。注文は受け付けず、カートを直してもらう。
-		cart, err := u.Cart.priced(ctx, buyer, d)
+		cart, err := u.Cart.priced(ctx, buyer, in.Address.Prefecture, d)
 		return nil, cart, err
 	}
 	return o, nil, nil
