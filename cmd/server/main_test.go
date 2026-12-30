@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -568,5 +569,80 @@ func TestCustomizedOrder(t *testing.T) {
 	}
 	if n := e.count(`SELECT count(*) FROM kit.outbox WHERE subject LIKE '%OrderConfirmed' AND position(convert_to('見本太郎', 'UTF8') in data) = 0`); n != 1 {
 		t.Fatal("名入れの文がイベントに入っています")
+	}
+}
+
+// 運営が注文を探し、内容を見ると記録が残ることを確かめる。
+func TestStaffInspectsOrders(t *testing.T) {
+	e := start(t)
+	ctx, x, y := t.Context(), e.sku("a", 1000, 5), e.sku("b", 1500, 5)
+	e.put(x, 1)
+	o := e.place(request("k", e.put(y, 1))).GetOrder()
+	e.with(func() { e.onAuthorize = usecase.Payment{Status: usecase.PaymentFailed, Reason: domain.FailedDeclined} })
+	failed := e.place(request("k2", e.put(x, 1))).GetOrder()
+
+	staff := func(role string) orderv1connect.OrderServiceClient {
+		return e.as(authn.Principal{Subject: "staff-1", Kind: authn.KindStaff, Roles: []string{role}})
+	}
+	search := func(r *orderv1.SearchOrdersRequest) (ids []string) {
+		t.Helper()
+		res, err := staff("support").SearchOrders(ctx, connect.NewRequest(r))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range res.Msg.GetOrders() {
+			if o.GetShippingAddress() != nil || o.GetBuyerSubject() == "" {
+				t.Fatalf("got %v", o)
+			}
+			ids = append(ids, o.GetId())
+		}
+		return ids
+	}
+	today := time.Now().In(time.FixedZone("JST", 9*60*60))
+	day := func(n int) string { return today.AddDate(0, 0, n).Format(time.DateOnly) }
+	both := []string{failed.GetId(), o.GetId()}
+	for name, c := range map[string]struct {
+		req  *orderv1.SearchOrdersRequest
+		want []string
+	}{
+		"条件なし":     {&orderv1.SearchOrdersRequest{}, both},
+		"注文番号":     {&orderv1.SearchOrdersRequest{OrderNumber: " " + strings.ToLower(o.GetNumber())}, both[1:]},
+		"電話番号":     {&orderv1.SearchOrdersRequest{PhoneNumber: "03-1234-5678"}, both},
+		"違う電話番号":   {&orderv1.SearchOrdersRequest{PhoneNumber: "0300000000"}, nil},
+		"数字のない電話":  {&orderv1.SearchOrdersRequest{PhoneNumber: "-"}, nil},
+		"店舗":       {&orderv1.SearchOrdersRequest{ShopId: "b"}, both[1:]},
+		"成立しなかった":  {&orderv1.SearchOrdersRequest{Status: orderv1.OrderStatus_ORDER_STATUS_FAILED}, both[:1]},
+		"店舗の分の状態":  {&orderv1.SearchOrdersRequest{ShopId: "a", SellerOrderStatus: orderv1.SellerOrderStatus_SELLER_ORDER_STATUS_CONFIRMED}, both[1:]},
+		"今日":       {&orderv1.SearchOrdersRequest{PlacedFrom: day(0), PlacedTo: day(0)}, both},
+		"きのうまで":    {&orderv1.SearchOrdersRequest{PlacedTo: day(-1)}, nil},
+		"あしたから":    {&orderv1.SearchOrdersRequest{PlacedFrom: day(1)}, nil},
+		"知らないお客さま": {&orderv1.SearchOrdersRequest{BuyerSubject: "nobody"}, nil},
+	} {
+		if got := search(c.req); !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %v, want %v", name, got, c.want)
+		}
+	}
+	first, err := staff("admin").SearchOrders(ctx, connect.NewRequest(&orderv1.SearchOrdersRequest{PageSize: 1}))
+	if err != nil || len(first.Msg.GetOrders()) != 1 || !slices.Equal(search(&orderv1.SearchOrdersRequest{PageToken: first.Msg.GetNextPageToken()}), both[1:]) {
+		t.Fatalf("got %v %v", first, err)
+	}
+	_, err = staff("support").SearchOrders(ctx, connect.NewRequest(&orderv1.SearchOrdersRequest{PlacedFrom: "2026/1/1"}))
+	wantCode(t, "日付の形", err, connect.CodeInvalidArgument)
+
+	inspect := func(c orderv1connect.OrderServiceClient) (*connect.Response[orderv1.InspectOrderResponse], error) {
+		return c.InspectOrder(ctx, connect.NewRequest(&orderv1.InspectOrderRequest{OrderId: o.GetId()}))
+	}
+	res, err := inspect(staff("support"))
+	if err != nil || res.Msg.GetOrder().GetShippingAddress().GetPhoneNumber() != "0312345678" || res.Msg.GetPaymentId() == "" {
+		t.Fatalf("got %v %v", res, err)
+	}
+	if n := e.count(`SELECT count(*) FROM kit.audit_log WHERE actor_id = 'staff-1' AND action = 'order.inspect'`); n != 1 {
+		t.Fatalf("見た記録が %d 件です", n)
+	}
+	for name, c := range map[string]orderv1connect.OrderServiceClient{"お客さま": e.buyer, "店舗": e.shop("a"), "経理": staff("accountant")} {
+		_, err := c.SearchOrders(ctx, connect.NewRequest(&orderv1.SearchOrdersRequest{}))
+		wantCode(t, name, err, connect.CodePermissionDenied)
+		_, err = inspect(c)
+		wantCode(t, name, err, connect.CodePermissionDenied)
 	}
 }

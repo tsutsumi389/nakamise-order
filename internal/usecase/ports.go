@@ -81,6 +81,8 @@ type Store interface {
 	// GetOrderOf は、店舗別注文を含む注文を返す。
 	GetOrderOf(ctx context.Context, sellerOrderID string) (*domain.Order, error)
 	ListOrders(ctx context.Context, buyer, before string, limit int32) ([]*domain.Order, error)
+	// SearchOrders は、条件に合う注文を新しい順に返す。成立しなかった注文も含める。
+	SearchOrders(ctx context.Context, s Search, before string, limit int32) ([]*domain.Order, error)
 	// GetShopOrder と ListShopOrders は、成立したことのある店舗別注文だけを、その店舗の分に絞って返す。
 	GetShopOrder(ctx context.Context, shopID, sellerOrderID string) (*domain.Order, error)
 	ListShopOrders(ctx context.Context, shopID string, status domain.SellerStatus, before string, limit int32) ([]*domain.Order, error)
@@ -109,6 +111,8 @@ type Tx interface {
 	PublishCanceled(ctx context.Context, o *domain.Order, so *domain.SellerOrder) error
 	// AuditCancel は、店舗か運営が注文を取り消したことを記録する。
 	AuditCancel(ctx context.Context, so *domain.SellerOrder, requestedBy string) error
+	// AuditInspect は、運営が注文の内容を見たことを記録する。
+	AuditInspect(ctx context.Context, o *domain.Order) error
 	// AddRefunded は、返金が済んだ額を店舗別注文に加える。
 	AddRefunded(ctx context.Context, sellerOrderID string, amount int64) error
 

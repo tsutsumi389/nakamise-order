@@ -111,3 +111,18 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
 
 -- name: SaveReturn :exec
 UPDATE returns SET status = $2, lines = $3, shop_note = $4, refund_yen = $5, refund_points = $6, mall_discount_yen = $7, updated_at = now() WHERE id = $1;
+
+-- name: SearchOrders :many
+SELECT o.* FROM orders o
+WHERE o.id < sqlc.arg(before)
+  AND (sqlc.arg(number)::text = '' OR o.number = sqlc.arg(number)::text)
+  AND (sqlc.arg(phone)::text = '' OR o.shipping_address->>'phone' = sqlc.arg(phone)::text)
+  AND (sqlc.arg(buyer)::text = '' OR o.buyer = sqlc.arg(buyer)::text)
+  AND (sqlc.arg(status)::text = '' OR o.status = sqlc.arg(status)::text)
+  AND (sqlc.arg(placed_from)::text = '' OR o.placed_at >= (nullif(sqlc.arg(placed_from)::text, '')::date::timestamp AT TIME ZONE 'Asia/Tokyo'))
+  AND (sqlc.arg(placed_to)::text = '' OR o.placed_at < ((nullif(sqlc.arg(placed_to)::text, '')::date + 1)::timestamp AT TIME ZONE 'Asia/Tokyo'))
+  AND ((sqlc.arg(shop_id)::text = '' AND sqlc.arg(seller_status)::text = '') OR EXISTS (
+    SELECT 1 FROM seller_orders s WHERE s.order_id = o.id
+      AND (sqlc.arg(shop_id)::text = '' OR s.shop_id = sqlc.arg(shop_id)::text)
+      AND (sqlc.arg(seller_status)::text = '' OR s.status = sqlc.arg(seller_status)::text)))
+ORDER BY o.id DESC LIMIT sqlc.arg(max_rows);

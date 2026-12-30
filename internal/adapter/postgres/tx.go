@@ -90,6 +90,10 @@ func (t *txStore) AuditCancel(ctx context.Context, so *domain.SellerOrder, reque
 	}})
 }
 
+func (t *txStore) AuditInspect(ctx context.Context, o *domain.Order) error {
+	return audit.Record(ctx, t.tx, audit.Entry{Action: "order.inspect", Target: o.ID})
+}
+
 func (t *txStore) AddRefunded(ctx context.Context, sellerOrderID string, amount int64) error {
 	n, err := t.q.AddRefunded(ctx, sqlcgen.AddRefundedParams{ID: sellerOrderID, Amount: amount})
 	if err == nil && n == 0 {

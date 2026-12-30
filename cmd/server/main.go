@@ -44,11 +44,12 @@ func setup(a *app.App, others usecase.Services, returnOrigins []string) error {
 	cart := usecase.Cart{Store: store, Services: others, Log: a.Log}
 	progress := usecase.Progress{Store: store, Services: others, Log: a.Log}
 	h := &rpc.Handler{
-		Cart:   cart,
-		Place:  usecase.Place{Store: store, Cart: cart, Progress: progress, ReturnOrigins: returnOrigins},
-		Read:   usecase.Read{Store: store, Progress: progress},
-		Cancel: usecase.Cancel{Store: store, Services: others},
-		Return: usecase.Return{Store: store},
+		Cart:    cart,
+		Place:   usecase.Place{Store: store, Cart: cart, Progress: progress, ReturnOrigins: returnOrigins},
+		Read:    usecase.Read{Store: store, Progress: progress},
+		Cancel:  usecase.Cancel{Store: store, Services: others},
+		Return:  usecase.Return{Store: store},
+		Inspect: usecase.Inspect{Store: store},
 	}
 	a.Server.Handle(func(opts ...connect.HandlerOption) (string, http.Handler) {
 		return orderv1connect.NewOrderServiceHandler(h, opts...)

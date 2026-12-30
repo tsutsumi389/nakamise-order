@@ -5,7 +5,7 @@ go 1.27.0
 require (
 	connectrpc.com/connect v1.21.1
 	github.com/jackc/pgx/v5 v5.14.1
-	github.com/tsutsumi389/nakamise-contracts v0.0.0-20261230051337-01d8fc124c30
+	github.com/tsutsumi389/nakamise-contracts v0.0.0-20261230053805-784ae33520f7
 	github.com/tsutsumi389/nakamise-service-kit v0.0.0-20261227122112-33c15065ab0d
 	golang.org/x/sync v0.25.0
 	google.golang.org/protobuf v1.36.12

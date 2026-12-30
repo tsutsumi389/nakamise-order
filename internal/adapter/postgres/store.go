@@ -163,6 +163,22 @@ func (s *Store) ListOrders(ctx context.Context, buyer, before string, limit int3
 	if err != nil {
 		return nil, err
 	}
+	return s.whole(ctx, rows)
+}
+
+func (s *Store) SearchOrders(ctx context.Context, w usecase.Search, before string, limit int32) ([]*domain.Order, error) {
+	rows, err := s.q().SearchOrders(ctx, sqlcgen.SearchOrdersParams{
+		Number: w.Number, Phone: w.Phone, Buyer: w.Buyer, ShopID: w.ShopID, Status: string(w.Status), SellerStatus: string(w.SellerStatus),
+		PlacedFrom: w.From, PlacedTo: w.To, Before: before, MaxRows: limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.whole(ctx, rows)
+}
+
+// whole は、注文に店舗別注文をすべて付けて返す。
+func (s *Store) whole(ctx context.Context, rows []sqlcgen.Order) ([]*domain.Order, error) {
 	ids := make([]string, len(rows))
 	for i, r := range rows {
 		ids[i] = r.ID
