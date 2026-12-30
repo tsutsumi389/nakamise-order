@@ -71,6 +71,30 @@ func (q *Queries) ClaimOrder(ctx context.Context, arg ClaimOrderParams) (Order, 
 	return i, err
 }
 
+const countAttempts = `-- name: CountAttempts :one
+SELECT count(*) FILTER (WHERE status = 'failed' AND failure_reason IN ('payment_declined', 'authentication_failed') AND placed_at > $1) AS declined,
+       count(*) FILTER (WHERE status = 'awaiting_payment') AS awaiting
+FROM orders WHERE buyer = $2 AND id <> $3
+`
+
+type CountAttemptsParams struct {
+	Since    time.Time
+	Buyer    string
+	ExceptID string
+}
+
+type CountAttemptsRow struct {
+	Declined int64
+	Awaiting int64
+}
+
+func (q *Queries) CountAttempts(ctx context.Context, arg CountAttemptsParams) (CountAttemptsRow, error) {
+	row := q.db.QueryRow(ctx, countAttempts, arg.Since, arg.Buyer, arg.ExceptID)
+	var i CountAttemptsRow
+	err := row.Scan(&i.Declined, &i.Awaiting)
+	return i, err
+}
+
 const countCart = `-- name: CountCart :one
 SELECT count(*) FROM cart_items WHERE buyer = $1
 `
@@ -832,6 +856,16 @@ func (q *Queries) ListShopReturns(ctx context.Context, arg ListShopReturnsParams
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockBuyer = `-- name: LockBuyer :exec
+SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
+`
+
+// 同じ会員の注文を1つずつ受け、数の上限を同時の注文で超えられないようにする。
+func (q *Queries) LockBuyer(ctx context.Context, buyer string) error {
+	_, err := q.db.Exec(ctx, lockBuyer, buyer)
+	return err
 }
 
 const lockOrder = `-- name: LockOrder :one

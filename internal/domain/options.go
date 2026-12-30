@@ -44,14 +44,14 @@ func Customize(options []Option, quantity int64, in []Customization) ([]Customiz
 	var res []Customization
 	var sum int64
 	for _, c := range in {
-		if c.Quantity < 1 || c.Quantity > MaxQuantity {
+		// 数を超えたらすぐに断る。分け方の数も quantity までになり、大量に送られても重くならない。
+		if sum += c.Quantity; c.Quantity < 1 || c.Quantity > MaxQuantity || sum > quantity {
 			return nil, ErrInvalidOptions
 		}
 		answers, ok := check(options, c.Answers)
 		if !ok {
 			return nil, ErrInvalidOptions
 		}
-		sum += c.Quantity
 		if i := slices.IndexFunc(res, func(r Customization) bool { return slices.Equal(r.Answers, answers) }); i >= 0 {
 			res[i].Quantity += c.Quantity
 			continue

@@ -74,6 +74,7 @@ type Store interface {
 	SetCart(ctx context.Context, buyer string, it domain.Item) error
 
 	// InsertOrder は、同じ鍵の注文がすでにあれば、保存せずにそれを返す。
+	// 1人が試せる数を超えるときは、保存せずに domain.CheckAttempts のエラーを返す。
 	InsertOrder(ctx context.Context, o *domain.Order, firstCheck time.Time) (existing *domain.Order, err error)
 	FindOrder(ctx context.Context, buyer, key string) (o *domain.Order, found bool, err error)
 	// GetOrder は、なければ domain.ErrOrderNotFound を返す。

@@ -322,8 +322,9 @@ func toError(err error) error {
 			domain.ErrCartFull, domain.ErrNotPurchasable, domain.ErrNotCancelable, domain.ErrPreparing, domain.ErrShipped,
 			domain.ErrNotReturnable, domain.ErrReturnAnswered, domain.ErrPersonalized,
 		},
-		connect.CodeAlreadyExists: {usecase.ErrKeyReused},
-		connect.CodeNotFound:      {domain.ErrOrderNotFound, domain.ErrReturnNotFound},
+		connect.CodeResourceExhausted: {domain.ErrTooManyDeclined, domain.ErrTooManyAwaiting},
+		connect.CodeAlreadyExists:     {usecase.ErrKeyReused},
+		connect.CodeNotFound:          {domain.ErrOrderNotFound, domain.ErrReturnNotFound},
 	} {
 		for _, target := range targets {
 			if errors.Is(err, target) {
