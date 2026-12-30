@@ -13,6 +13,15 @@ DELETE FROM cart_items WHERE buyer = sqlc.arg(buyer) AND sku_id = ANY(sqlc.arg(s
 -- name: CountCart :one
 SELECT count(*) FROM cart_items WHERE buyer = $1;
 
+-- 同じ会員の注文を1つずつ受け、数の上限を同時の注文で超えられないようにする。
+-- name: LockBuyer :exec
+SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg(buyer)::text, 0));
+
+-- name: CountAttempts :one
+SELECT count(*) FILTER (WHERE status = 'failed' AND failure_reason IN ('payment_declined', 'authentication_failed') AND placed_at > sqlc.arg(since)) AS declined,
+       count(*) FILTER (WHERE status = 'awaiting_payment') AS awaiting
+FROM orders WHERE buyer = sqlc.arg(buyer) AND id <> sqlc.arg(except_id);
+
 -- name: InsertOrder :execrows
 INSERT INTO orders (id, number, buyer, idempotency_key, request_hash, status, total_yen, shipping_address, placed_at,
                     payment_method_token, return_url, expires_at, next_check_at, coupon_code, coupon_name)

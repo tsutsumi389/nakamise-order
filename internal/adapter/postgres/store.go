@@ -89,6 +89,9 @@ func (s *Store) InsertOrder(ctx context.Context, o *domain.Order, firstCheck tim
 	}
 	err = kitpg.InTx(ctx, s.pool, func(tx pgx.Tx) error {
 		q := sqlcgen.New(tx)
+		if err := q.LockBuyer(ctx, o.Buyer); err != nil {
+			return err
+		}
 		n, err := q.InsertOrder(ctx, sqlcgen.InsertOrderParams{
 			ID: o.ID, Number: o.Number, Buyer: o.Buyer, IdempotencyKey: o.Key, RequestHash: o.RequestHash, Status: string(o.Status),
 			TotalYen: o.Total, CouponCode: o.CouponCode, CouponName: o.CouponName, ShippingAddress: address, PlacedAt: o.PlacedAt, PaymentMethodToken: o.Token, ReturnUrl: o.ReturnURL,
@@ -103,6 +106,13 @@ func (s *Store) InsertOrder(ctx context.Context, o *domain.Order, firstCheck tim
 				return err
 			}
 			existing, err = load(ctx, q, row)
+			return err
+		}
+		tried, err := q.CountAttempts(ctx, sqlcgen.CountAttemptsParams{Buyer: o.Buyer, ExceptID: o.ID, Since: o.PlacedAt.Add(-domain.DeclinedWindow)})
+		if err != nil {
+			return err
+		}
+		if err := domain.CheckAttempts(tried.Declined, tried.Awaiting); err != nil {
 			return err
 		}
 		for _, so := range o.SellerOrders {

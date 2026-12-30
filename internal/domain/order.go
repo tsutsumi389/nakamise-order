@@ -16,6 +16,33 @@ var (
 	ErrReasonRequired = errors.New("取り消す理由を1から200文字で入力してください")
 )
 
+// 1人が続けて試せる支払いの数。
+//
+// 断られた数は、盗んだカードの番号が使えるかを、注文で試し続けるのを止める。
+// 支払い待ちの数は、払わない注文を重ねて、店舗の在庫を押さえ続けるのを止める。
+const (
+	DeclinedWindow = 24 * time.Hour
+	maxDeclined    = 10
+	maxAwaiting    = 5
+)
+
+var (
+	ErrTooManyDeclined = errors.New("支払いが続けて通らなかったため、注文を止めています。1日ほど待ってから、もう一度お試しください")
+	ErrTooManyAwaiting = errors.New("支払いの途中の注文がたくさんあります。支払いを終えるか、15分ほど待ってから、もう一度お試しください")
+)
+
+// CheckAttempts は、新しい注文を受けてよいかを確かめる。
+// declined は DeclinedWindow の間に支払いを断られた注文の数、awaiting は支払い待ちの注文の数。
+func CheckAttempts(declined, awaiting int64) error {
+	switch {
+	case declined >= maxDeclined:
+		return ErrTooManyDeclined
+	case awaiting >= maxAwaiting:
+		return ErrTooManyAwaiting
+	}
+	return nil
+}
+
 // Status は注文の状態。
 type Status string
 

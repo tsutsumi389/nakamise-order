@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -46,6 +47,18 @@ func TestCustomize(t *testing.T) {
 		if _, err := Customize(options, 2, in); !errors.Is(err, ErrInvalidOptions) {
 			t.Errorf("%s: got %v", name, err)
 		}
+	}
+}
+
+// 大量に分けて送られても、比べ続けずに断る。
+func TestCustomizeStopsEarly(t *testing.T) {
+	in := make([]Customization, 200_000)
+	for i := range in {
+		in[i] = answered(1, "名入れ", strconv.Itoa(i%10_000))
+	}
+	began := time.Now()
+	if _, err := Customize([]Option{engrave}, 2, in); !errors.Is(err, ErrInvalidOptions) || time.Since(began) > time.Second {
+		t.Fatalf("got %v %v", err, time.Since(began))
 	}
 }
 

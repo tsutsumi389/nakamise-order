@@ -328,6 +328,52 @@ func TestDeclinedReturnsStockAndKeepsCart(t *testing.T) {
 	wantStatus(t, e.place(r).GetOrder(), confirmed, noReason)
 }
 
+// 盗んだカードの番号を、注文で試し続けられない。
+func TestTooManyDeclined(t *testing.T) {
+	e := start(t)
+	c := e.put(e.sku("a", 1000, 5), 1)
+	e.onAuthorize = usecase.Payment{Status: usecase.PaymentFailed, Reason: domain.FailedDeclined}
+	for i := range 10 {
+		wantStatus(t, e.place(request(fmt.Sprint("k", i), c)).GetOrder(), failed, declined)
+	}
+	e.with(func() { e.onAuthorize = usecase.Payment{} })
+	_, err := e.buyer.PlaceOrder(t.Context(), connect.NewRequest(request("next", c)))
+	wantCode(t, "断られ続けた後", err, connect.CodeResourceExhausted)
+	if n := len(e.payments); n != 10 {
+		t.Fatalf("支払いを %d 件試しました", n)
+	}
+	// 送り直しには、前の結果を返す。日がたつと、また注文できる。
+	wantStatus(t, e.place(request("k0", c)).GetOrder(), failed, declined)
+	e.exec(`UPDATE orders SET placed_at = placed_at - interval '25 hours'`)
+	wantStatus(t, e.place(request("next", c)).GetOrder(), confirmed, noReason)
+}
+
+// 払わない注文を重ねて、在庫を押さえ続けられない。同時に送っても同じ。
+func TestTooManyAwaiting(t *testing.T) {
+	e := start(t)
+	x := e.sku("a", 1000, 50)
+	c := e.put(x, 1)
+	e.onAuthorize = usecase.Payment{Status: usecase.PaymentRequiresAction, ActionURL: "https://bank.example.com/3ds"}
+	errs := make(chan error, 12)
+	for i := range cap(errs) {
+		go func() {
+			_, err := e.buyer.PlaceOrder(t.Context(), connect.NewRequest(request(fmt.Sprint("k", i), c)))
+			errs <- err
+		}()
+	}
+	accepted := 0
+	for range cap(errs) {
+		if err := <-errs; err == nil {
+			accepted++
+		} else {
+			wantCode(t, "支払い待ちが多すぎるとき", err, connect.CodeResourceExhausted)
+		}
+	}
+	if accepted != 5 || e.available(x) != 45 {
+		t.Fatalf("受け付けた注文 %d 件、在庫 %d", accepted, e.available(x))
+	}
+}
+
 func (e *env) placeWithAuthentication(sku string) *orderv1.Order {
 	e.t.Helper()
 	e.with(func() {
