@@ -82,9 +82,14 @@ func (s *Services) Shops(ctx context.Context, shopIDs []string) (map[string]doma
 				return err
 			}
 			shop := r.Msg.GetShop()
+			fees := map[string]int64{}
+			for _, f := range shop.GetShippingRule().GetRegionalFees() {
+				fees[f.GetPrefecture()] = f.GetFeeYen()
+			}
 			got[i] = domain.Shop{
 				Name: shop.GetProfile().GetName(), AcceptingOrders: shop.GetAcceptingOrders(),
 				ShippingFee: shop.GetShippingRule().GetFlatFeeYen(), FreeThreshold: shop.GetShippingRule().GetFreeThresholdYen(),
+				RegionalFees: fees, ShipBy: shop.GetShipBy(),
 			}
 			return nil
 		})

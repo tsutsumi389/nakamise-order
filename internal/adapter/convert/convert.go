@@ -79,7 +79,7 @@ func Cart(c *domain.Cart) *orderv1.Cart {
 		PointsBalance: c.Promotion.Balance, MaxPoints: c.Promotion.MaxPoints, PointsToEarn: c.Promotion.Earn,
 	}
 	for _, s := range c.Shops {
-		shop := &orderv1.CartShop{ShopId: s.ID, ShopName: s.Name, ItemsTotalYen: s.ItemsTotal, ShippingFeeYen: s.ShippingFee, TotalYen: s.Total(), DiscountYen: s.Discount}
+		shop := &orderv1.CartShop{ShopId: s.ID, ShopName: s.Name, ItemsTotalYen: s.ItemsTotal, ShippingFeeYen: s.ShippingFee, TotalYen: s.Total(), DiscountYen: s.Discount, ShipBy: s.ShipBy, ShippingFeeVaries: s.FeeVaries}
 		for _, l := range s.Lines {
 			line := &orderv1.CartLine{
 				SkuId: l.SKUID, ProductId: l.ProductID, ProductName: l.ProductName, SkuName: l.SKUName, ImageUrl: l.ImageURL,
@@ -110,7 +110,7 @@ func SellerOrder(so domain.SellerOrder) *orderv1.SellerOrder {
 	res := &orderv1.SellerOrder{
 		Id: so.ID, ShopId: so.ShopID, ShopName: so.ShopName, Status: SellerStatus[so.Status],
 		ItemsTotalYen: so.ItemsTotal, ShippingFeeYen: so.ShippingFee, TotalYen: so.Total,
-		DiscountYen: so.Discount, MallDiscountYen: so.Mall, Points: so.Points,
+		DiscountYen: so.Discount, MallDiscountYen: so.Mall, Points: so.Points, ShipBy: so.ShipBy,
 		CanceledBy: CanceledBy[so.CanceledBy], CancelReason: so.CancelReason, RefundedYen: so.Refunded,
 		Delivery: delivery(so.Delivery), Cancelable: so.Status == domain.SellerConfirmed, Returnable: so.Returnable(time.Now()),
 	}

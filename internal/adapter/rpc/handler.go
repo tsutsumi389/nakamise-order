@@ -27,7 +27,7 @@ type Handler struct {
 }
 
 func (h *Handler) GetCart(ctx context.Context, req *connect.Request[orderv1.GetCartRequest]) (*connect.Response[orderv1.GetCartResponse], error) {
-	c, err := h.Cart.Get(ctx, req.Msg.GetCouponCode(), req.Msg.GetPoints())
+	c, err := h.Cart.Get(ctx, req.Msg.GetCouponCode(), req.Msg.GetPoints(), req.Msg.GetPrefecture())
 	if err != nil {
 		return nil, toError(err)
 	}

@@ -53,7 +53,19 @@ type Shop struct {
 	Name            string
 	AcceptingOrders bool
 	ShippingFee     int64
-	FreeThreshold   int64 // 0 なら送料無料にしない
+	RegionalFees    map[string]int64 // 送料が違う都道府県
+	FeeVaries       bool             // 届け先が決まらず、送料が変わることがある
+	FreeThreshold   int64            // 0 なら送料無料にしない
+	ShipBy          string           // いま注文したときの発送の期限。約束がなければ空
+}
+
+// To は、届け先の都道府県の送料にする。決まっていなければ、基本の送料のままにする。
+func (s Shop) To(prefecture string) Shop {
+	if fee, ok := s.RegionalFees[prefecture]; ok {
+		s.ShippingFee = fee
+	}
+	s.FeeVaries = prefecture == "" && len(s.RegionalFees) > 0
+	return s
 }
 
 // Line は、商品の情報と数量。注文では、注文したときの写しになる。
@@ -82,6 +94,8 @@ type CartShop struct {
 	Lines       []CartLine
 	ItemsTotal  int64
 	ShippingFee int64
+	FeeVaries   bool
+	ShipBy      string
 	ShopDiscount
 }
 
@@ -108,7 +122,7 @@ func NewCart(items []Item, offers map[string]Offer, shops map[string]Shop, stock
 		if !ok {
 			i = len(c.Shops)
 			index[o.ShopID] = i
-			c.Shops = append(c.Shops, CartShop{ID: o.ShopID, Name: shops[o.ShopID].Name})
+			c.Shops = append(c.Shops, CartShop{ID: o.ShopID, Name: shops[o.ShopID].Name, ShipBy: shops[o.ShopID].ShipBy})
 		}
 		l := CartLine{Line: Line{Offer: o, Quantity: it.Quantity}, Available: max(stock[it.SKUID], 0)}
 		switch {
@@ -126,7 +140,7 @@ func NewCart(items []Item, offers map[string]Offer, shops map[string]Shop, stock
 	for i := range c.Shops {
 		s, rule := &c.Shops[i], shops[c.Shops[i].ID]
 		if s.ItemsTotal > 0 && (rule.FreeThreshold == 0 || s.ItemsTotal < rule.FreeThreshold) {
-			s.ShippingFee = rule.ShippingFee
+			s.ShippingFee, s.FeeVaries = rule.ShippingFee, rule.FeeVaries
 		}
 	}
 	return c

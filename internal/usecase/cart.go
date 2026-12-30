@@ -35,26 +35,26 @@ func (d discountInput) validate() error {
 	return nil
 }
 
-// Get は、カートをいまの価格、送料、在庫と、使いたいクーポンとポイントで計算して返す。
+// Get は、prefecture へ届けるときのカートをいまの価格、送料、在庫と、使いたいクーポンとポイントで計算して返す。
 // ログインの前は、クーポンとポイントを使えない。
-func (u Cart) Get(ctx context.Context, coupon string, points int64) (*domain.Cart, error) {
+func (u Cart) Get(ctx context.Context, coupon string, points int64, prefecture string) (*domain.Cart, error) {
 	buyer, err := buyerOf(ctx, authn.KindMember, authn.KindGuest)
 	if err != nil {
 		return nil, err
 	}
 	if authn.RequireKind(ctx, authn.KindMember) != nil {
-		return u.of(ctx, buyer)
+		return u.of(ctx, buyer, prefecture)
 	}
 	d := discountInput{Coupon: strings.TrimSpace(coupon), Points: points}
 	if err := d.validate(); err != nil {
 		return nil, err
 	}
-	return u.priced(ctx, buyer, d)
+	return u.priced(ctx, buyer, prefecture, d)
 }
 
 // priced は、値引きを反映したカートを返す。
-func (u Cart) priced(ctx context.Context, buyer string, in discountInput) (*domain.Cart, error) {
-	c, err := u.of(ctx, buyer)
+func (u Cart) priced(ctx context.Context, buyer, prefecture string, in discountInput) (*domain.Cart, error) {
+	c, err := u.of(ctx, buyer, prefecture)
 	if err != nil {
 		return nil, err
 	}
@@ -96,10 +96,11 @@ func (u Cart) Set(ctx context.Context, it domain.Item) (*domain.Cart, error) {
 	if err := u.Store.SetCart(ctx, buyer, it); err != nil {
 		return nil, err
 	}
-	return u.of(ctx, buyer)
+	return u.of(ctx, buyer, "")
 }
 
-func (u Cart) of(ctx context.Context, buyer string) (*domain.Cart, error) {
+// of は、prefecture へ届けるときの値引きの前のカートを返す。届け先が決まっていなければ prefecture は空。
+func (u Cart) of(ctx context.Context, buyer, prefecture string) (*domain.Cart, error) {
 	items, err := u.Store.ListCart(ctx, buyer)
 	if err != nil || len(items) == 0 {
 		return &domain.Cart{}, err
@@ -123,6 +124,9 @@ func (u Cart) of(ctx context.Context, buyer string) (*domain.Cart, error) {
 	shops, err := u.Services.Shops(ctx, shopIDs)
 	if err != nil {
 		return nil, err
+	}
+	for id, s := range shops {
+		shops[id] = s.To(prefecture)
 	}
 	stock, err := u.Services.Availability(ctx, ids)
 	if err != nil {

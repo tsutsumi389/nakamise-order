@@ -218,7 +218,7 @@ func (q *Queries) GetOrderOf(ctx context.Context, id string) (Order, error) {
 }
 
 const getShopOrder = `-- name: GetShopOrder :one
-SELECT id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes, canceled_by, cancel_reason, refunded_yen, updated_at, carrier_name, tracking_number, tracking_url, tracked_at, shipped_at, delivered_at, discount_yen, mall_discount_yen, points FROM seller_orders WHERE shop_id = $1 AND id = $2 AND status <> 'pending'
+SELECT id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes, canceled_by, cancel_reason, refunded_yen, updated_at, carrier_name, tracking_number, tracking_url, tracked_at, shipped_at, delivered_at, discount_yen, mall_discount_yen, points, ship_by FROM seller_orders WHERE shop_id = $1 AND id = $2 AND status <> 'pending'
 `
 
 type GetShopOrderParams struct {
@@ -252,6 +252,7 @@ func (q *Queries) GetShopOrder(ctx context.Context, arg GetShopOrderParams) (Sel
 		&i.DiscountYen,
 		&i.MallDiscountYen,
 		&i.Points,
+		&i.ShipBy,
 	)
 	return i, err
 }
@@ -375,8 +376,8 @@ func (q *Queries) InsertReturn(ctx context.Context, arg InsertReturnParams) erro
 
 const insertSellerOrder = `-- name: InsertSellerOrder :exec
 INSERT INTO seller_orders (id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes,
-                           discount_yen, mall_discount_yen, points)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                           discount_yen, mall_discount_yen, points, ship_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 `
 
 type InsertSellerOrderParams struct {
@@ -392,6 +393,7 @@ type InsertSellerOrderParams struct {
 	DiscountYen     int64
 	MallDiscountYen int64
 	Points          int64
+	ShipBy          string
 }
 
 func (q *Queries) InsertSellerOrder(ctx context.Context, arg InsertSellerOrderParams) error {
@@ -408,6 +410,7 @@ func (q *Queries) InsertSellerOrder(ctx context.Context, arg InsertSellerOrderPa
 		arg.DiscountYen,
 		arg.MallDiscountYen,
 		arg.Points,
+		arg.ShipBy,
 	)
 	return err
 }
@@ -622,7 +625,7 @@ func (q *Queries) ListReturns(ctx context.Context, sellerOrderIds []string) ([]R
 }
 
 const listSellerOrders = `-- name: ListSellerOrders :many
-SELECT id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes, canceled_by, cancel_reason, refunded_yen, updated_at, carrier_name, tracking_number, tracking_url, tracked_at, shipped_at, delivered_at, discount_yen, mall_discount_yen, points FROM seller_orders WHERE order_id = ANY($1::uuid[]) ORDER BY id
+SELECT id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes, canceled_by, cancel_reason, refunded_yen, updated_at, carrier_name, tracking_number, tracking_url, tracked_at, shipped_at, delivered_at, discount_yen, mall_discount_yen, points, ship_by FROM seller_orders WHERE order_id = ANY($1::uuid[]) ORDER BY id
 `
 
 func (q *Queries) ListSellerOrders(ctx context.Context, orderIds []string) ([]SellerOrder, error) {
@@ -657,6 +660,7 @@ func (q *Queries) ListSellerOrders(ctx context.Context, orderIds []string) ([]Se
 			&i.DiscountYen,
 			&i.MallDiscountYen,
 			&i.Points,
+			&i.ShipBy,
 		); err != nil {
 			return nil, err
 		}
@@ -669,7 +673,7 @@ func (q *Queries) ListSellerOrders(ctx context.Context, orderIds []string) ([]Se
 }
 
 const listSellerOrdersByID = `-- name: ListSellerOrdersByID :many
-SELECT id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes, canceled_by, cancel_reason, refunded_yen, updated_at, carrier_name, tracking_number, tracking_url, tracked_at, shipped_at, delivered_at, discount_yen, mall_discount_yen, points FROM seller_orders WHERE id = ANY($1::uuid[])
+SELECT id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes, canceled_by, cancel_reason, refunded_yen, updated_at, carrier_name, tracking_number, tracking_url, tracked_at, shipped_at, delivered_at, discount_yen, mall_discount_yen, points, ship_by FROM seller_orders WHERE id = ANY($1::uuid[])
 `
 
 func (q *Queries) ListSellerOrdersByID(ctx context.Context, ids []string) ([]SellerOrder, error) {
@@ -704,6 +708,7 @@ func (q *Queries) ListSellerOrdersByID(ctx context.Context, ids []string) ([]Sel
 			&i.DiscountYen,
 			&i.MallDiscountYen,
 			&i.Points,
+			&i.ShipBy,
 		); err != nil {
 			return nil, err
 		}
@@ -716,7 +721,7 @@ func (q *Queries) ListSellerOrdersByID(ctx context.Context, ids []string) ([]Sel
 }
 
 const listShopOrders = `-- name: ListShopOrders :many
-SELECT id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes, canceled_by, cancel_reason, refunded_yen, updated_at, carrier_name, tracking_number, tracking_url, tracked_at, shipped_at, delivered_at, discount_yen, mall_discount_yen, points FROM seller_orders
+SELECT id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes, canceled_by, cancel_reason, refunded_yen, updated_at, carrier_name, tracking_number, tracking_url, tracked_at, shipped_at, delivered_at, discount_yen, mall_discount_yen, points, ship_by FROM seller_orders
 WHERE shop_id = $1 AND status <> 'pending' AND id < $2
   AND ($3::text = '' OR status = $3::text)
 ORDER BY id DESC LIMIT $4
@@ -766,6 +771,7 @@ func (q *Queries) ListShopOrders(ctx context.Context, arg ListShopOrdersParams) 
 			&i.DiscountYen,
 			&i.MallDiscountYen,
 			&i.Points,
+			&i.ShipBy,
 		); err != nil {
 			return nil, err
 		}

@@ -21,8 +21,8 @@ ON CONFLICT (buyer, idempotency_key) DO NOTHING;
 
 -- name: InsertSellerOrder :exec
 INSERT INTO seller_orders (id, order_id, shop_id, shop_name, status, items_total_yen, shipping_fee_yen, total_yen, taxes,
-                           discount_yen, mall_discount_yen, points)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12);
+                           discount_yen, mall_discount_yen, points, ship_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);
 
 -- name: InsertOrderLine :exec
 INSERT INTO order_lines (seller_order_id, position, sku_id, product_id, product_name, sku_name, image_url, unit_price_yen, quantity, tax_category, discount_yen)

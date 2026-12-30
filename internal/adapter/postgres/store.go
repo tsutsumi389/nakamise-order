@@ -99,7 +99,7 @@ func (s *Store) InsertOrder(ctx context.Context, o *domain.Order, firstCheck tim
 			if err := q.InsertSellerOrder(ctx, sqlcgen.InsertSellerOrderParams{
 				ID: so.ID, OrderID: o.ID, ShopID: so.ShopID, ShopName: so.ShopName, Status: string(so.Status),
 				ItemsTotalYen: so.ItemsTotal, ShippingFeeYen: so.ShippingFee, TotalYen: so.Total, Taxes: taxes,
-				DiscountYen: so.Discount, MallDiscountYen: so.Mall, Points: so.Points,
+				DiscountYen: so.Discount, MallDiscountYen: so.Mall, Points: so.Points, ShipBy: so.ShipBy,
 			}); err != nil {
 				return err
 			}
@@ -329,7 +329,7 @@ func assemble(ctx context.Context, q *sqlcgen.Queries, rows []sqlcgen.Order, sel
 	for _, s := range sellers {
 		so := domain.SellerOrder{
 			ID: s.ID, ShopID: s.ShopID, ShopName: s.ShopName, Status: domain.SellerStatus(s.Status), Lines: lines[s.ID],
-			ItemsTotal: s.ItemsTotalYen, ShippingFee: s.ShippingFeeYen, Total: s.TotalYen,
+			ItemsTotal: s.ItemsTotalYen, ShippingFee: s.ShippingFeeYen, Total: s.TotalYen, ShipBy: s.ShipBy,
 			ShopDiscount: domain.ShopDiscount{Discount: s.DiscountYen, Mall: s.MallDiscountYen, Points: s.Points},
 			CanceledBy:   domain.CanceledBy(s.CanceledBy), CancelReason: s.CancelReason, Refunded: s.RefundedYen,
 			Delivery: domain.Delivery{

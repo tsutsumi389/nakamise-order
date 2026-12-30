@@ -97,4 +97,5 @@ type SellerOrder struct {
 	DiscountYen     int64
 	MallDiscountYen int64
 	Points          int64
+	ShipBy          string
 }

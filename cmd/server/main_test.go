@@ -233,6 +233,49 @@ func TestChangedCartIsNotOrdered(t *testing.T) {
 	}
 }
 
+// 送料は届け先で決まり、確認した額が届け先と合わなければ注文しない。発送の期限は、注文したときのものを持つ。
+func TestRegionalFeeAndShipBy(t *testing.T) {
+	e := start(t)
+	x := e.sku("a", 1000, 5)
+	setShop := func(shipBy string) {
+		e.with(func() {
+			s := e.shops["a"]
+			s.RegionalFees, s.ShipBy = map[string]int64{"北海道": 1500}, shipBy
+			e.shops["a"] = s
+		})
+	}
+	setShop("2027-01-05")
+	e.put(x, 1)
+	cart := func(prefecture string) *orderv1.Cart {
+		t.Helper()
+		r, err := e.buyer.GetCart(t.Context(), connect.NewRequest(&orderv1.GetCartRequest{Prefecture: prefecture}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Msg.GetCart()
+	}
+	for prefecture, want := range map[string]struct {
+		fee    int64
+		varies bool
+	}{"": {600, true}, "東京都": {600, false}, "北海道": {1500, false}} {
+		if s := cart(prefecture).GetShops()[0]; s.GetShippingFeeYen() != want.fee || s.GetShippingFeeVaries() != want.varies || s.GetShipBy() != "2027-01-05" {
+			t.Fatalf("%q: got %v", prefecture, s)
+		}
+	}
+
+	r := request("k", cart("東京都"))
+	r.ShippingAddress.Prefecture = "北海道"
+	if got := e.place(r); got.GetOrder() != nil || got.GetChangedCart().GetTotalYen() != 2500 {
+		t.Fatalf("東京都の送料で、北海道への注文が通りました: %v", got)
+	}
+	r.ExpectedTotalYen, r.IdempotencyKey = 2500, "k2"
+	o := e.place(r).GetOrder()
+	setShop("2027-02-01")
+	if so := e.get(o.GetId()).GetSellerOrders()[0]; so.GetShippingFeeYen() != 1500 || so.GetShipBy() != "2027-01-05" {
+		t.Fatalf("got %v", so)
+	}
+}
+
 // 確認した直後に売り切れたら、支払いを始めずにカートを返す。
 func TestSoldOutBeforePayment(t *testing.T) {
 	e := start(t)
