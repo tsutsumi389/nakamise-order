@@ -46,7 +46,7 @@ var ReturnReason = map[domain.ReturnReason]orderv1.ReturnReason{
 	domain.ReasonChangedMind: orderv1.ReturnReason_RETURN_REASON_CHANGED_MIND,
 }
 
-var orderStatus = map[domain.Status]orderv1.OrderStatus{
+var OrderStatus = map[domain.Status]orderv1.OrderStatus{
 	domain.AwaitingPayment: orderv1.OrderStatus_ORDER_STATUS_AWAITING_PAYMENT,
 	domain.Confirmed:       orderv1.OrderStatus_ORDER_STATUS_CONFIRMED,
 	domain.Failed:          orderv1.OrderStatus_ORDER_STATUS_FAILED,
@@ -110,7 +110,7 @@ func customizations(list []domain.Customization) []*orderv1.Customization {
 
 func Order(o *domain.Order) *orderv1.Order {
 	res := &orderv1.Order{
-		Id: o.ID, Number: o.Number, Status: orderStatus[o.Status], FailureReason: failureReason[o.FailureReason],
+		Id: o.ID, Number: o.Number, Status: OrderStatus[o.Status], FailureReason: failureReason[o.FailureReason],
 		TotalYen: o.Total, CouponName: o.CouponName, ShippingAddress: address(o.Address), PlacedAt: timestamppb.New(o.PlacedAt),
 	}
 	for _, so := range o.SellerOrders {

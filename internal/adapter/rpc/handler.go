@@ -19,11 +19,12 @@ const maxPageSize = 100
 
 // Handler は OrderService の実装。
 type Handler struct {
-	Cart   usecase.Cart
-	Place  usecase.Place
-	Read   usecase.Read
-	Cancel usecase.Cancel
-	Return usecase.Return
+	Cart    usecase.Cart
+	Place   usecase.Place
+	Read    usecase.Read
+	Cancel  usecase.Cancel
+	Return  usecase.Return
+	Inspect usecase.Inspect
 }
 
 func (h *Handler) GetCart(ctx context.Context, req *connect.Request[orderv1.GetCartRequest]) (*connect.Response[orderv1.GetCartResponse], error) {
@@ -240,6 +241,47 @@ func (h *Handler) RejectReturn(ctx context.Context, req *connect.Request[orderv1
 }
 
 // keyOf は、APIの値を業務の言葉に戻す。対応するものがなければ空を返す。
+func (h *Handler) SearchOrders(ctx context.Context, req *connect.Request[orderv1.SearchOrdersRequest]) (*connect.Response[orderv1.SearchOrdersResponse], error) {
+	m := req.Msg
+	before, size, err := page(m.GetPageToken(), m.GetPageSize(), 50)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := h.Inspect.Search(ctx, usecase.Search{
+		Number: m.GetOrderNumber(), Phone: m.GetPhoneNumber(), Buyer: m.GetBuyerSubject(), ShopID: m.GetShopId(),
+		Status: keyOf(convert.OrderStatus, m.GetStatus()), SellerStatus: keyOf(convert.SellerStatus, m.GetSellerOrderStatus()),
+		From: m.GetPlacedFrom(), To: m.GetPlacedTo(),
+	}, before, size+1)
+	if err != nil {
+		return nil, toError(err)
+	}
+	res := &orderv1.SearchOrdersResponse{}
+	if len(rows) > int(size) {
+		rows = rows[:size]
+		res.NextPageToken = rows[size-1].ID
+	}
+	for _, o := range rows {
+		c := convert.Order(o)
+		// 届け先は、見たことを記録する InspectOrder だけで返す。
+		c.BuyerSubject, c.ShippingAddress = o.Buyer, nil
+		res.Orders = append(res.Orders, c)
+	}
+	return connect.NewResponse(res), nil
+}
+
+func (h *Handler) InspectOrder(ctx context.Context, req *connect.Request[orderv1.InspectOrderRequest]) (*connect.Response[orderv1.InspectOrderResponse], error) {
+	if err := requireID(req.Msg.GetOrderId()); err != nil {
+		return nil, err
+	}
+	o, err := h.Inspect.Order(ctx, req.Msg.GetOrderId())
+	if err != nil {
+		return nil, toError(err)
+	}
+	res := convert.Order(o)
+	res.BuyerSubject = o.Buyer
+	return connect.NewResponse(&orderv1.InspectOrderResponse{Order: res, PaymentId: o.PaymentID}), nil
+}
+
 func keyOf[K, V comparable](m map[K]V, want V) (key K) {
 	for k, v := range m {
 		if v == want {
@@ -274,7 +316,7 @@ func toError(err error) error {
 	for code, targets := range map[connect.Code][]error{
 		connect.CodeInvalidArgument: {
 			domain.ErrInvalidQuantity, domain.ErrInvalidAddress, domain.ErrReasonRequired, domain.ErrInvalidReturn, domain.ErrInvalidOptions,
-			usecase.ErrInvalidKey, usecase.ErrInvalidToken, usecase.ErrInvalidReturnURL, usecase.ErrInvalidDiscount,
+			usecase.ErrInvalidKey, usecase.ErrInvalidToken, usecase.ErrInvalidReturnURL, usecase.ErrInvalidDiscount, usecase.ErrInvalidSearch,
 		},
 		connect.CodeFailedPrecondition: {
 			domain.ErrCartFull, domain.ErrNotPurchasable, domain.ErrNotCancelable, domain.ErrPreparing, domain.ErrShipped,

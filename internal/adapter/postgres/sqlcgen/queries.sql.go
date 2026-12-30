@@ -1024,6 +1024,90 @@ func (q *Queries) SaveSellerOrder(ctx context.Context, arg SaveSellerOrderParams
 	return err
 }
 
+const searchOrders = `-- name: SearchOrders :many
+SELECT o.id, o.number, o.buyer, o.idempotency_key, o.request_hash, o.status, o.failure_reason, o.total_yen, o.shipping_address, o.placed_at, o.payment_method_token, o.return_url, o.reservation_id, o.reservation_round, o.payment_id, o.action_url, o.expires_at, o.claimed_until, o.next_check_at, o.attempts, o.updated_at, o.coupon_code, o.coupon_name FROM orders o
+WHERE o.id < $1
+  AND ($2::text = '' OR o.number = $2::text)
+  AND ($3::text = '' OR o.shipping_address->>'phone' = $3::text)
+  AND ($4::text = '' OR o.buyer = $4::text)
+  AND ($5::text = '' OR o.status = $5::text)
+  AND ($6::text = '' OR o.placed_at >= (nullif($6::text, '')::date::timestamp AT TIME ZONE 'Asia/Tokyo'))
+  AND ($7::text = '' OR o.placed_at < ((nullif($7::text, '')::date + 1)::timestamp AT TIME ZONE 'Asia/Tokyo'))
+  AND (($8::text = '' AND $9::text = '') OR EXISTS (
+    SELECT 1 FROM seller_orders s WHERE s.order_id = o.id
+      AND ($8::text = '' OR s.shop_id = $8::text)
+      AND ($9::text = '' OR s.status = $9::text)))
+ORDER BY o.id DESC LIMIT $10
+`
+
+type SearchOrdersParams struct {
+	Before       string
+	Number       string
+	Phone        string
+	Buyer        string
+	Status       string
+	PlacedFrom   string
+	PlacedTo     string
+	ShopID       string
+	SellerStatus string
+	MaxRows      int32
+}
+
+func (q *Queries) SearchOrders(ctx context.Context, arg SearchOrdersParams) ([]Order, error) {
+	rows, err := q.db.Query(ctx, searchOrders,
+		arg.Before,
+		arg.Number,
+		arg.Phone,
+		arg.Buyer,
+		arg.Status,
+		arg.PlacedFrom,
+		arg.PlacedTo,
+		arg.ShopID,
+		arg.SellerStatus,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Order
+	for rows.Next() {
+		var i Order
+		if err := rows.Scan(
+			&i.ID,
+			&i.Number,
+			&i.Buyer,
+			&i.IdempotencyKey,
+			&i.RequestHash,
+			&i.Status,
+			&i.FailureReason,
+			&i.TotalYen,
+			&i.ShippingAddress,
+			&i.PlacedAt,
+			&i.PaymentMethodToken,
+			&i.ReturnUrl,
+			&i.ReservationID,
+			&i.ReservationRound,
+			&i.PaymentID,
+			&i.ActionUrl,
+			&i.ExpiresAt,
+			&i.ClaimedUntil,
+			&i.NextCheckAt,
+			&i.Attempts,
+			&i.UpdatedAt,
+			&i.CouponCode,
+			&i.CouponName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const unclaimOrder = `-- name: UnclaimOrder :exec
 UPDATE orders SET claimed_until = 'epoch', attempts = $2, next_check_at = $3 WHERE id = $1
 `
