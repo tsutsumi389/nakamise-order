@@ -95,7 +95,7 @@ func (u Return) answer(ctx context.Context, shopID, id string, do func(*domain.R
 
 // List は、店舗の返品を新しい順に返す。
 func (u Return) List(ctx context.Context, shopID string, status domain.ReturnStatus, before string, limit int32) ([]ShopReturn, error) {
-	if err := authn.RequireShop(ctx, shopID); err != nil {
+	if err := authn.RequireSeller(ctx, shopID); err != nil {
 		return nil, err
 	}
 	return u.Store.ListShopReturns(ctx, shopID, status, before, limit)
