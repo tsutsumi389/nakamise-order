@@ -513,6 +513,16 @@ func TestShopSeesOnlyItsOrders(t *testing.T) {
 	wantCode(t, "他の店舗の注文", err, connect.CodeNotFound)
 	_, err = e.as(authn.Principal{Subject: "other", Kind: authn.KindMember}).GetOrder(ctx, connect.NewRequest(&orderv1.GetOrderRequest{OrderId: o.GetId()}))
 	wantCode(t, "他の人の注文", err, connect.CodeNotFound)
+
+	// 運営は、役割を確かめて見た人を残す InspectOrder だけを使う。
+	for _, p := range []authn.Principal{{Subject: "s", Kind: authn.KindStaff, Roles: []string{"admin"}}, {Subject: "search", Kind: authn.KindService}} {
+		_, err = e.as(p).ListShopOrders(ctx, connect.NewRequest(&orderv1.ListShopOrdersRequest{ShopId: "a"}))
+		wantCode(t, "店舗の人ではない人の一覧", err, connect.CodePermissionDenied)
+		_, err = e.as(p).GetShopOrder(ctx, connect.NewRequest(&orderv1.GetShopOrderRequest{ShopId: "a", SellerOrderId: o.GetSellerOrders()[0].GetId()}))
+		wantCode(t, "店舗の人ではない人の閲覧", err, connect.CodePermissionDenied)
+		_, err = e.as(p).ListShopReturns(ctx, connect.NewRequest(&orderv1.ListShopReturnsRequest{ShopId: "a"}))
+		wantCode(t, "店舗の人ではない人の返品の一覧", err, connect.CodePermissionDenied)
+	}
 }
 
 func TestInvalidRequests(t *testing.T) {

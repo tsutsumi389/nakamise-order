@@ -14,9 +14,12 @@ type Read struct {
 	Progress Progress
 }
 
-// Order は本人の注文を返す。他のサービスには、どの注文も返す。
+// Order は本人の注文を返す。知らせを送る notification と、問い合わせを受ける support には、どの注文も返す。
 func (u Read) Order(ctx context.Context, id string) (*domain.Order, error) {
 	if authn.RequireKind(ctx, authn.KindService) == nil {
+		if err := authn.RequireService(ctx, "notification", "support"); err != nil {
+			return nil, err
+		}
 		return u.Store.GetOrder(ctx, id)
 	}
 	return u.own(ctx, id)
@@ -55,15 +58,17 @@ func (u Read) Orders(ctx context.Context, before string, limit int32) ([]*domain
 	return u.Store.ListOrders(ctx, buyer, before, limit)
 }
 
+// ShopOrder は、店舗の店舗別注文を返す。届け先を含むので、店舗の人だけに見せる。
+// 運営は、役割を確かめて誰が見たかを残す Inspect を使う。
 func (u Read) ShopOrder(ctx context.Context, shopID, sellerOrderID string) (*domain.Order, error) {
-	if err := authn.RequireShop(ctx, shopID); err != nil {
+	if err := authn.RequireSeller(ctx, shopID); err != nil {
 		return nil, err
 	}
 	return u.Store.GetShopOrder(ctx, shopID, sellerOrderID)
 }
 
 func (u Read) ShopOrders(ctx context.Context, shopID string, status domain.SellerStatus, before string, limit int32) ([]*domain.Order, error) {
-	if err := authn.RequireShop(ctx, shopID); err != nil {
+	if err := authn.RequireSeller(ctx, shopID); err != nil {
 		return nil, err
 	}
 	return u.Store.ListShopOrders(ctx, shopID, status, before, limit)

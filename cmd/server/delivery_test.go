@@ -218,4 +218,6 @@ func TestServiceReadsOrder(t *testing.T) {
 	if got := e.get(id).GetBuyerSubject(); got != "" {
 		t.Fatalf("お客さまの画面に %q を返しました", got)
 	}
+	_, err = e.as(authn.Principal{Subject: "search", Kind: authn.KindService}).GetOrder(t.Context(), connect.NewRequest(&orderv1.GetOrderRequest{OrderId: id}))
+	wantCode(t, "使わないサービス", err, connect.CodePermissionDenied)
 }
