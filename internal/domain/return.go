@@ -13,6 +13,7 @@ const returnWindow = 14 * 24 * time.Hour
 var (
 	ErrNotReturnable     = errors.New("この注文は、いま返品を申し込めません")
 	ErrInvalidReturn     = errors.New("返品する商品と数、理由、説明（1から500文字）を正しく入力してください")
+	ErrPersonalized      = errors.New("文字を入れた商品は、お客さまの都合では返品できません")
 	ErrReturnNotFound    = errors.New("返品が見つかりません")
 	ErrReturnAnswered    = errors.New("この返品には、すでに返事をしています")
 	ErrReturnNotApproved = errors.New("認めていない返品の検品結果が届きました")
@@ -130,6 +131,9 @@ func (so *SellerOrder) RequestReturn(r Return, now time.Time) (*Return, error) {
 		if i < 0 || seen[l.SKUID] || l.Quantity < 1 || l.Quantity > so.Lines[i].Quantity-so.returned(l.SKUID) {
 			return nil, ErrInvalidReturn
 		}
+		if r.Reason == ReasonChangedMind && so.Lines[i].personalized() {
+			return nil, ErrPersonalized
+		}
 		seen[l.SKUID] = true
 	}
 	r.Status, r.RequestedAt = ReturnRequested, now
@@ -180,8 +184,12 @@ func (so *SellerOrder) returnedNet(r *Return) map[TaxCategory]int64 {
 	for _, l := range so.Lines {
 		for _, rl := range r.Lines {
 			if rl.SKUID == l.SKUID {
-				n := so.returned(l.SKUID)
-				net[l.Tax] += l.net(n) - l.net(n-rl.Accepted)
+				n, before := so.returned(l.SKUID), map[TaxCategory]int64{}
+				l.addNet(net, n)
+				l.addNet(before, n-rl.Accepted)
+				for c, yen := range before {
+					net[c] -= yen
+				}
 			}
 		}
 	}

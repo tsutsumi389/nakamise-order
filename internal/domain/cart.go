@@ -30,12 +30,14 @@ const (
 	IssueNotPurchasable  Issue = "not_purchasable"
 	IssueOutOfStock      Issue = "out_of_stock"
 	IssueInsufficientQty Issue = "insufficient_stock"
+	IssueOptionsChanged  Issue = "options_changed"
 )
 
 // Item は、カートに入れたSKUと数量。
 type Item struct {
-	SKUID    string
-	Quantity int64
+	SKUID          string
+	Quantity       int64
+	Customizations []Customization `json:",omitempty"`
 }
 
 // Offer は、いまの商品の情報。
@@ -46,6 +48,7 @@ type Offer struct {
 	UnitPrice                int64
 	Tax                      TaxCategory
 	Purchasable              bool
+	Options                  []Option // 注文の写しでは空
 }
 
 // Shop は、いまの店舗の情報。
@@ -71,15 +74,26 @@ func (s Shop) To(prefecture string) Shop {
 // Line は、商品の情報と数量。注文では、注文したときの写しになる。
 type Line struct {
 	Offer
-	Quantity int64
-	Discount int64 // 店舗が負担するクーポンの値引きのうち、この明細の分
+	Quantity       int64
+	Customizations []Customization
+	Extra          int64 // 選んだことで加わる額の合計
+	Discount       int64 // 店舗が負担するクーポンの値引きのうち、この明細の分
 }
 
 // Amount は、値引きの前の明細の金額。
-func (l Line) Amount() int64 { return l.UnitPrice * l.Quantity }
+func (l Line) Amount() int64 { return l.UnitPrice*l.Quantity + l.Extra }
 
 // net は、n 個分の、店舗の値引きの後の金額。端数は、すべての数を足すと明細の金額に合うように切り捨てる。
 func (l Line) net(n int64) int64 { return (l.Amount() - l.Discount) * n / l.Quantity }
+
+// addNet は、n 個分の店舗の値引きの後の金額を、税区分ごとの額に加える。
+// 選んだことで加わる額は、別に代金をもらう包装や名入れなので、食品でも標準税率にする。
+func (l Line) addNet(net map[TaxCategory]int64, n int64) {
+	all := l.net(n)
+	extra := all * l.Extra / l.Amount()
+	net[TaxStandard] += extra
+	net[l.Tax] += all - extra
+}
 
 // CartLine はカートの1明細。
 type CartLine struct {
@@ -124,10 +138,16 @@ func NewCart(items []Item, offers map[string]Offer, shops map[string]Shop, stock
 			index[o.ShopID] = i
 			c.Shops = append(c.Shops, CartShop{ID: o.ShopID, Name: shops[o.ShopID].Name, ShipBy: shops[o.ShopID].ShipBy})
 		}
-		l := CartLine{Line: Line{Offer: o, Quantity: it.Quantity}, Available: max(stock[it.SKUID], 0)}
+		l := CartLine{Line: Line{Offer: o, Quantity: it.Quantity, Customizations: it.Customizations}, Available: max(stock[it.SKUID], 0)}
+		answers, err := Customize(o.Options, it.Quantity, it.Customizations)
+		if err == nil {
+			l.Customizations, l.Extra = answers, extraOf(answers)
+		}
 		switch {
 		case !o.Purchasable || !shops[o.ShopID].AcceptingOrders:
 			l.Issue = IssueNotPurchasable
+		case err != nil:
+			l.Issue = IssueOptionsChanged
 		case l.Available == 0:
 			l.Issue = IssueOutOfStock
 		case l.Available < it.Quantity:
@@ -168,14 +188,14 @@ func (c *Cart) Orderable() bool {
 
 // Matches は、お客さまが確認した中身と支払額が、いまのカートと同じかを返す。
 func (c *Cart) Matches(items []Item, total int64) bool {
-	want := make(map[string]int64, len(items))
+	want := make(map[string]Item, len(items))
 	for _, it := range items {
-		want[it.SKUID] = it.Quantity
+		want[it.SKUID] = it
 	}
 	n := 0
 	for _, s := range c.Shops {
 		for _, l := range s.Lines {
-			if want[l.SKUID] != l.Quantity {
+			if w := want[l.SKUID]; w.Quantity != l.Quantity || !sameAnswers(w.Customizations, l.Customizations) {
 				return false
 			}
 			n++

@@ -64,6 +64,7 @@ var cartIssue = map[domain.Issue]orderv1.CartIssue{
 	domain.IssueNotPurchasable:  orderv1.CartIssue_CART_ISSUE_NOT_PURCHASABLE,
 	domain.IssueOutOfStock:      orderv1.CartIssue_CART_ISSUE_OUT_OF_STOCK,
 	domain.IssueInsufficientQty: orderv1.CartIssue_CART_ISSUE_INSUFFICIENT_STOCK,
+	domain.IssueOptionsChanged:  orderv1.CartIssue_CART_ISSUE_OPTIONS_CHANGED,
 }
 
 var couponIssue = map[domain.CouponIssue]orderv1.CouponIssue{
@@ -84,6 +85,7 @@ func Cart(c *domain.Cart) *orderv1.Cart {
 			line := &orderv1.CartLine{
 				SkuId: l.SKUID, ProductId: l.ProductID, ProductName: l.ProductName, SkuName: l.SKUName, ImageUrl: l.ImageURL,
 				UnitPriceYen: l.UnitPrice, Quantity: l.Quantity, Issue: cartIssue[l.Issue],
+				Customizations: customizations(l.Customizations), OptionsYen: l.Extra,
 			}
 			if l.Issue == domain.IssueInsufficientQty { // それ以外では在庫数を見せない
 				line.Available = l.Available
@@ -91,6 +93,17 @@ func Cart(c *domain.Cart) *orderv1.Cart {
 			shop.Lines = append(shop.Lines, line)
 		}
 		res.Shops = append(res.Shops, shop)
+	}
+	return res
+}
+
+func customizations(list []domain.Customization) []*orderv1.Customization {
+	res := make([]*orderv1.Customization, len(list))
+	for i, c := range list {
+		res[i] = &orderv1.Customization{Quantity: c.Quantity}
+		for _, a := range c.Answers {
+			res[i].Answers = append(res[i].Answers, &orderv1.OptionAnswer{Option: a.Option, Value: a.Value, ExtraYen: a.Extra, Text: a.Text})
+		}
 	}
 	return res
 }
@@ -121,6 +134,7 @@ func SellerOrder(so domain.SellerOrder) *orderv1.SellerOrder {
 		res.Lines = append(res.Lines, &orderv1.OrderLine{
 			SkuId: l.SKUID, ProductId: l.ProductID, ProductName: l.ProductName, SkuName: l.SKUName, ImageUrl: l.ImageURL,
 			UnitPriceYen: l.UnitPrice, Quantity: l.Quantity, AmountYen: l.Amount(), DiscountYen: l.Discount, TaxCategory: TaxCategory[l.Tax],
+			Customizations: customizations(l.Customizations), OptionsYen: l.Extra,
 		})
 	}
 	res.Taxes = Taxes(so.Taxes)

@@ -62,10 +62,25 @@ func (s *Services) Offers(ctx context.Context, skuIDs []string) (map[string]doma
 		res[o.GetSkuId()] = domain.Offer{
 			SKUID: o.GetSkuId(), ProductID: o.GetProductId(), ShopID: o.GetShopId(), ProductName: o.GetProductName(), SKUName: o.GetSkuName(),
 			ImageURL: o.GetImageUrl(), UnitPrice: o.GetPriceYen(), Tax: tax,
+			Options:     options(o.GetOptions()),
 			Purchasable: o.GetPurchasable() && ok, // 知らない税区分の商品は、税額を間違えないよう売らない
 		}
 	}
 	return res, nil
+}
+
+func options(list []*catalogv1.ProductOption) []domain.Option {
+	res := make([]domain.Option, len(list))
+	for i, o := range list {
+		res[i] = domain.Option{
+			Name: o.GetName(), Required: o.GetRequired(), Text: o.GetKind() == catalogv1.OptionKind_OPTION_KIND_TEXT,
+			MaxLength: int(o.GetMaxLength()), Extra: o.GetExtraYen(), Choices: map[string]int64{},
+		}
+		for _, c := range o.GetChoices() {
+			res[i].Choices[c.GetName()] = c.GetExtraYen()
+		}
+	}
+	return res
 }
 
 func (s *Services) Shops(ctx context.Context, shopIDs []string) (map[string]domain.Shop, error) {

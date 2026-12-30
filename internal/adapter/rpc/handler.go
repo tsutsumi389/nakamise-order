@@ -38,11 +38,23 @@ func (h *Handler) SetCartItem(ctx context.Context, req *connect.Request[orderv1.
 	if err := requireID(req.Msg.GetSkuId()); err != nil {
 		return nil, err
 	}
-	c, err := h.Cart.Set(ctx, domain.Item{SKUID: req.Msg.GetSkuId(), Quantity: req.Msg.GetQuantity()})
+	c, err := h.Cart.Set(ctx, domain.Item{SKUID: req.Msg.GetSkuId(), Quantity: req.Msg.GetQuantity(), Customizations: customizations(req.Msg.GetCustomizations())})
 	if err != nil {
 		return nil, toError(err)
 	}
 	return connect.NewResponse(&orderv1.SetCartItemResponse{Cart: convert.Cart(c)}), nil
+}
+
+// customizations は、お客さまの答えを読む。額は受け取らず、いまの商品から決める。
+func customizations(list []*orderv1.Customization) (res []domain.Customization) {
+	for _, c := range list {
+		r := domain.Customization{Quantity: c.GetQuantity()}
+		for _, a := range c.GetAnswers() {
+			r.Answers = append(r.Answers, domain.Answer{Option: a.GetOption(), Value: a.GetValue()})
+		}
+		res = append(res, r)
+	}
+	return res
 }
 
 func (h *Handler) PlaceOrder(ctx context.Context, req *connect.Request[orderv1.PlaceOrderRequest]) (*connect.Response[orderv1.PlaceOrderResponse], error) {
@@ -56,7 +68,7 @@ func (h *Handler) PlaceOrder(ctx context.Context, req *connect.Request[orderv1.P
 		},
 	}
 	for _, l := range m.GetLines() {
-		in.Items = append(in.Items, domain.Item{SKUID: l.GetSkuId(), Quantity: l.GetQuantity()})
+		in.Items = append(in.Items, domain.Item{SKUID: l.GetSkuId(), Quantity: l.GetQuantity(), Customizations: customizations(l.GetCustomizations())})
 	}
 	o, changed, err := h.Place.Do(ctx, in)
 	if err != nil {
@@ -261,12 +273,12 @@ func page(token string, size, fallback int32) (string, int32, error) {
 func toError(err error) error {
 	for code, targets := range map[connect.Code][]error{
 		connect.CodeInvalidArgument: {
-			domain.ErrInvalidQuantity, domain.ErrInvalidAddress, domain.ErrReasonRequired, domain.ErrInvalidReturn,
+			domain.ErrInvalidQuantity, domain.ErrInvalidAddress, domain.ErrReasonRequired, domain.ErrInvalidReturn, domain.ErrInvalidOptions,
 			usecase.ErrInvalidKey, usecase.ErrInvalidToken, usecase.ErrInvalidReturnURL, usecase.ErrInvalidDiscount,
 		},
 		connect.CodeFailedPrecondition: {
 			domain.ErrCartFull, domain.ErrNotPurchasable, domain.ErrNotCancelable, domain.ErrPreparing, domain.ErrShipped,
-			domain.ErrNotReturnable, domain.ErrReturnAnswered,
+			domain.ErrNotReturnable, domain.ErrReturnAnswered, domain.ErrPersonalized,
 		},
 		connect.CodeAlreadyExists: {usecase.ErrKeyReused},
 		connect.CodeNotFound:      {domain.ErrOrderNotFound, domain.ErrReturnNotFound},

@@ -307,22 +307,25 @@ func (q *Queries) InsertOrder(ctx context.Context, arg InsertOrderParams) (int64
 }
 
 const insertOrderLine = `-- name: InsertOrderLine :exec
-INSERT INTO order_lines (seller_order_id, position, sku_id, product_id, product_name, sku_name, image_url, unit_price_yen, quantity, tax_category, discount_yen)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+INSERT INTO order_lines (seller_order_id, position, sku_id, product_id, product_name, sku_name, image_url, unit_price_yen, quantity, tax_category, discount_yen,
+                         customizations, options_yen)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 `
 
 type InsertOrderLineParams struct {
-	SellerOrderID string
-	Position      int32
-	SkuID         string
-	ProductID     string
-	ProductName   string
-	SkuName       string
-	ImageUrl      string
-	UnitPriceYen  int64
-	Quantity      int64
-	TaxCategory   string
-	DiscountYen   int64
+	SellerOrderID  string
+	Position       int32
+	SkuID          string
+	ProductID      string
+	ProductName    string
+	SkuName        string
+	ImageUrl       string
+	UnitPriceYen   int64
+	Quantity       int64
+	TaxCategory    string
+	DiscountYen    int64
+	Customizations []byte
+	OptionsYen     int64
 }
 
 func (q *Queries) InsertOrderLine(ctx context.Context, arg InsertOrderLineParams) error {
@@ -338,6 +341,8 @@ func (q *Queries) InsertOrderLine(ctx context.Context, arg InsertOrderLineParams
 		arg.Quantity,
 		arg.TaxCategory,
 		arg.DiscountYen,
+		arg.Customizations,
+		arg.OptionsYen,
 	)
 	return err
 }
@@ -417,12 +422,13 @@ func (q *Queries) InsertSellerOrder(ctx context.Context, arg InsertSellerOrderPa
 
 const listCart = `-- name: ListCart :many
 
-SELECT sku_id, quantity FROM cart_items WHERE buyer = $1 ORDER BY added_at, sku_id
+SELECT sku_id, quantity, customizations FROM cart_items WHERE buyer = $1 ORDER BY added_at, sku_id
 `
 
 type ListCartRow struct {
-	SkuID    string
-	Quantity int64
+	SkuID          string
+	Quantity       int64
+	Customizations []byte
 }
 
 // お客さまが使う問い合わせは buyer で、店舗が使う問い合わせは shop_id で必ず絞る。
@@ -435,7 +441,7 @@ func (q *Queries) ListCart(ctx context.Context, buyer string) ([]ListCartRow, er
 	var items []ListCartRow
 	for rows.Next() {
 		var i ListCartRow
-		if err := rows.Scan(&i.SkuID, &i.Quantity); err != nil {
+		if err := rows.Scan(&i.SkuID, &i.Quantity, &i.Customizations); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -447,7 +453,7 @@ func (q *Queries) ListCart(ctx context.Context, buyer string) ([]ListCartRow, er
 }
 
 const listLines = `-- name: ListLines :many
-SELECT seller_order_id, position, sku_id, product_id, product_name, sku_name, image_url, unit_price_yen, quantity, tax_category, discount_yen FROM order_lines WHERE seller_order_id = ANY($1::uuid[]) ORDER BY seller_order_id, position
+SELECT seller_order_id, position, sku_id, product_id, product_name, sku_name, image_url, unit_price_yen, quantity, tax_category, discount_yen, customizations, options_yen FROM order_lines WHERE seller_order_id = ANY($1::uuid[]) ORDER BY seller_order_id, position
 `
 
 func (q *Queries) ListLines(ctx context.Context, sellerOrderIds []string) ([]OrderLine, error) {
@@ -471,6 +477,8 @@ func (q *Queries) ListLines(ctx context.Context, sellerOrderIds []string) ([]Ord
 			&i.Quantity,
 			&i.TaxCategory,
 			&i.DiscountYen,
+			&i.Customizations,
+			&i.OptionsYen,
 		); err != nil {
 			return nil, err
 		}
@@ -1032,17 +1040,23 @@ func (q *Queries) UnclaimOrder(ctx context.Context, arg UnclaimOrderParams) erro
 }
 
 const upsertCartItem = `-- name: UpsertCartItem :exec
-INSERT INTO cart_items (buyer, sku_id, quantity) VALUES ($1, $2, $3)
-ON CONFLICT (buyer, sku_id) DO UPDATE SET quantity = EXCLUDED.quantity
+INSERT INTO cart_items (buyer, sku_id, quantity, customizations) VALUES ($1, $2, $3, $4)
+ON CONFLICT (buyer, sku_id) DO UPDATE SET quantity = EXCLUDED.quantity, customizations = EXCLUDED.customizations
 `
 
 type UpsertCartItemParams struct {
-	Buyer    string
-	SkuID    string
-	Quantity int64
+	Buyer          string
+	SkuID          string
+	Quantity       int64
+	Customizations []byte
 }
 
 func (q *Queries) UpsertCartItem(ctx context.Context, arg UpsertCartItemParams) error {
-	_, err := q.db.Exec(ctx, upsertCartItem, arg.Buyer, arg.SkuID, arg.Quantity)
+	_, err := q.db.Exec(ctx, upsertCartItem,
+		arg.Buyer,
+		arg.SkuID,
+		arg.Quantity,
+		arg.Customizations,
+	)
 	return err
 }

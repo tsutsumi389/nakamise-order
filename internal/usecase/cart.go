@@ -92,6 +92,9 @@ func (u Cart) Set(ctx context.Context, it domain.Item) (*domain.Cart, error) {
 		if !offers[it.SKUID].Purchasable {
 			return nil, domain.ErrNotPurchasable
 		}
+		if it.Customizations, err = domain.Customize(offers[it.SKUID].Options, it.Quantity, it.Customizations); err != nil {
+			return nil, err
+		}
 	}
 	if err := u.Store.SetCart(ctx, buyer, it); err != nil {
 		return nil, err

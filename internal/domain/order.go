@@ -116,12 +116,13 @@ func NewOrder(newID func() string, number, buyer, coupon string, c *Cart, a Addr
 			ItemsTotal: s.ItemsTotal, ShippingFee: s.ShippingFee, ShipBy: s.ShipBy, ShopDiscount: s.ShopDiscount, Total: s.Total(),
 		}
 		for _, l := range s.Lines {
+			l.Options = nil
 			so.Lines = append(so.Lines, l.Line)
 		}
 		spread(so.Lines, so.Discount)
 		net := map[TaxCategory]int64{TaxStandard: so.ShippingFee}
 		for _, l := range so.Lines {
-			net[l.Tax] += l.net(l.Quantity)
+			l.addNet(net, l.Quantity)
 		}
 		so.Taxes = taxesOf(net)
 		o.SellerOrders = append(o.SellerOrders, so)
